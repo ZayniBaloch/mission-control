@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mission Control</title>
+  <link rel="stylesheet" href="/static/vendor/xterm.css" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="shell-root">
+    <!-- ── TOP HARDWARE & SYSTEM TELEMETRY HUD BAR ─────────────────────── -->
+    <header id="hud-bar" class="hud-bar">
+      <div class="hud-left">
+        <span class="hud-brand"><i class="brand-glyph">✦</i> MC</span>
+        <span class="hud-sep"></span>
+
+        <div class="hud-metric" title="CPU usage + rolling sparkline & per-core load">
+          <span class="hm-lbl">CPU</span>
+          <span id="hud-cpu" class="hm-val">0%</span>
+          <svg id="hud-spark" class="hud-spark" viewBox="0 0 64 16" preserveAspectRatio="none">
+            <polyline id="hud-spark-line" fill="none" stroke="#56d4ff" stroke-width="1.4" points="0,15 64,15"/>
+          </svg>
+          <div id="hud-cores" class="hud-cores"></div>
+        </div>
+
+        <span class="hud-sep"></span>
+        <div class="hud-metric" title="RAM + zram swap usage">
+          <span class="hm-lbl">MEM</span>
+          <span id="hud-mem" class="hm-val">—</span>
+          <div class="hm-bar"><div id="hud-mem-fill" class="hm-bar-fill"></div></div>
+          <span id="hud-swap" class="hm-sub"></span>
+        </div>
+
+        <span class="hud-sep"></span>
+        <div class="hud-metric" title="CPU package temperature">
+          <span class="hm-lbl">TMP</span>
+          <span id="hud-temp" class="hm-val">—</span>
+        </div>
+
+        <span class="hud-sep"></span>
+        <div class="hud-metric" title="Live network RX / TX throughput">
+          <span class="hm-lbl">NET</span>
+          <span id="hud-net" class="hm-val mono-dim">↓0 ↑0</span>
+        </div>
+
+        <span class="hud-sep"></span>
+        <div class="hud-metric" title="Battery & power draw">
+          <span class="hm-lbl">PWR</span>
+          <span id="hud-bat" class="hm-val">—</span>
+        </div>
+
+        <span class="hud-sep"></span>
+        <div class="hud-metric" title="Linux 1m / 5m load average">
+          <span class="hm-lbl">LOAD</span>
+          <span id="hud-load" class="hm-val mono-dim">0.00</span>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="hud-zoom-grp" title="Adjust terminal & code font size">
+          <button id="btn-font-dec" class="hud-btn-sm">A−</button>
+          <button id="btn-font-inc" class="hud-btn-sm">A+</button>
+        </div>
+        <button id="btn-palette" class="hud-btn" title="Open Command Palette (Ctrl+K)">⌘K Palette</button>
+        <button id="btn-open-ghostty" class="hud-btn" title="Open native Ghostty window in active repo">Ghostty ↗</button>
+        <span id="hud-clock" class="hud-clock">00:00:00</span>
+      </div>
+    </header>
+
+    <!-- ── MAIN 5-PANE COCKPIT ─────────────────────────────────────────── -->
+    <div id="app" class="cockpit">
+      <!-- PANE 1: SIDEBAR -->
+      <aside id="sidebar" class="pane sidebar">
+        <div class="sidebar-actions">
+          <button id="btn-new-session" class="btn-gold" title="Add project workspace">+ New</button>
+          <button id="btn-toggle-split" class="btn-icon" title="Split agy & opencode (Alt+S)">◫</button>
+          <button id="btn-toggle-explorer" class="btn-icon active" title="Toggle Explorer">▤</button>
+          <button id="btn-toggle-right" class="btn-icon active" title="Toggle AI POV & Code Map">◈</button>
+        </div>
+
+        <div class="section-label">
+          <span>SESSIONS</span>
+          <span id="session-count" class="count-pill">1</span>
+        </div>
+        <div id="sessions-list" class="sessions-list"></div>
+
+        <!-- QUICK AGENT MACROS -->
+        <div class="macros-wrap">
+          <div class="section-label"><span>AGENT MACROS</span><span class="count-pill">⚡</span></div>
+          <div class="macros-grid">
+            <button class="macro-btn" data-macro="Review my current git diff and flag any bugs or edge cases.">Review Diff</button>
+            <button class="macro-btn" data-macro="Run the test suite and fix any failing tests.">Fix Tests</button>
+            <button class="macro-btn" data-macro="Summarize this repository's architecture and key entrypoints.">Map Repo</button>
+            <button class="macro-btn" data-macro="Check git status and suggest a clean commit message.">Commit Msg</button>
+          </div>
+        </div>
+
+        <!-- LOCALHOST -->
+        <div class="localhost-wrap">
+          <div class="section-label">
+            <span>LOCALHOST</span>
+            <span id="localhost-pill" class="live-pill idle">0 live</span>
+          </div>
+          <div id="localhost-list" class="localhost-list"></div>
+        </div>
+      </aside>
+
+      <div class="splitter" data-left="sidebar" data-dir="x"></div>
+
+      <!-- PANE 2: CENTER TERMINAL -->
+      <main id="terminal-pane" class="pane terminal-pane">
+        <div class="pane-header term-header">
+          <div class="agent-tabs">
+            <button class="agent-tab active" data-agent="agy" title="Alt+1">
+              <span class="dot" id="dot-agy"></span>
+              <span>⚡ Antigravity</span>
+            </button>
+            <button class="agent-tab" data-agent="opencode" title="Alt+2">
+              <span class="dot" id="dot-opencode"></span>
+              <span>◆ OpenCode</span>
+            </button>
+            <button class="agent-tab" data-agent="shell" title="Alt+3">
+              <span class="dot" id="dot-shell"></span>
+              <span>❯ Shell</span>
+            </button>
+          </div>
+          <div class="term-controls">
+            <span id="active-branch-pill" class="branch-chip"></span>
+            <button id="btn-restart-agent" class="btn-mini" title="Restart active terminal">↻ Restart</button>
+          </div>
+        </div>
+
+        <!-- AUTO-DETECTED DEV TASKS BAR -->
+        <div id="tasks-bar" class="tasks-bar"></div>
+
+        <div id="term-grid" class="term-grid single">
+          <div id="slot-primary" class="term-slot">
+            <div class="slot-label" id="slot-primary-label">⚡ ANTIGRAVITY (agy)</div>
+            <div class="term-pad"><div id="xterm-primary" class="xterm-host"></div></div>
+          </div>
+          <div id="slot-secondary" class="term-slot hidden">
+            <div class="slot-label">◆ OPENCODE</div>
+            <div class="term-pad"><div id="xterm-secondary" class="xterm-host"></div></div>
+          </div>
+        </div>
+      </main>
+
+      <div class="splitter" data-left="explorer-pane" data-dir="x" data-side="right"></div>
+
+      <!-- PANE 3: EXPLORER + RIPGREP SEARCH -->
+      <section id="explorer-pane" class="pane explorer-pane">
+        <div class="pane-header">
+          <div class="seg-group">
+            <button id="btn-exp-files" class="seg-btn active">Files</button>
+            <button id="btn-exp-search" class="seg-btn" title="Ripgrep search (Ctrl+Shift+F)">Search</button>
+          </div>
+          <span id="explorer-stats" class="diff-mini"></span>
+        </div>
+
+        <div id="exp-files-view" class="exp-view">
+          <div id="explorer-root" class="explorer-root"></div>
+          <div id="file-tree" class="file-tree"></div>
+        </div>
+
+        <div id="exp-search-view" class="exp-view hidden">
+          <div class="search-box-wrap">
+            <input id="rg-input" type="text" placeholder="rg search codebase…" spellcheck="false" />
+            <span id="rg-count" class="rg-count"></span>
+          </div>
+          <div id="rg-results" class="rg-results">
+            <div class="diff-empty">Type 2+ chars to search with ripgrep (<code>rg</code>)</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="splitter" data-left="right-col" data-dir="x" data-side="right"></div>
+
+      <!-- PANE 4 & 5: RIGHT COLUMN -->
+      <section id="right-col" class="right-col">
+        <!-- TOP-RIGHT: AI POV / DIFF / GIT / STATS -->
+        <div id="aipov-pane" class="pane aipov-pane">
+          <div class="pane-header aipov-header">
+            <div class="aipov-title-group">
+              <span class="pov-badge">👁 POV</span>
+              <span id="pov-filename" class="pov-filename">Waiting…</span>
+            </div>
+            <div class="aipov-controls">
+              <button id="btn-follow-ai" class="btn-chip active" title="Auto-follow latest edited file">● Follow</button>
+              <div class="seg-group">
+                <button id="btn-mode-code" class="seg-btn active">Code</button>
+                <button id="btn-mode-diff" class="seg-btn">Diff</button>
+                <button id="btn-mode-git" class="seg-btn">Git</button>
+                <button id="btn-mode-stats" class="seg-btn">Stats</button>
+              </div>
+            </div>
+          </div>
+          <div id="pov-subbar" class="pov-subbar">
+            <span id="pov-path" class="pov-path">—</span>
+            <div class="pov-sub-actions">
+              <span id="pov-meta" class="pov-meta"></span>
+              <button id="btn-copy-path" class="btn-tiny" title="Copy relative path">Copy</button>
+            </div>
+          </div>
+          <div id="pov-viewer" class="pov-viewer"></div>
+        </div>
+
+        <div class="splitter-h" id="right-splitter"></div>
+
+        <!-- BOTTOM-RIGHT: CODE MAP / ARCHITECTURE / TIMELINE LOG -->
+        <div id="codemap-pane" class="pane codemap-pane">
+          <div class="pane-header">
+            <div class="codemap-title-group">
+              <span class="map-badge">◈ RADAR</span>
+              <span id="map-file-count" class="count-pill">0 files</span>
+            </div>
+            <div class="seg-group">
+              <button id="btn-map-files" class="seg-btn active">Map</button>
+              <button id="btn-map-arch" class="seg-btn">Arch</button>
+              <button id="btn-map-log" class="seg-btn">Log</button>
+            </div>
+          </div>
+          <div id="map-canvas-wrap" class="map-canvas-wrap">
+            <canvas id="codemap-canvas"></canvas>
+            <div id="map-tooltip" class="map-tooltip hidden"></div>
+            <div class="map-toolbar">
+              <input id="map-filter" class="map-filter" type="text" placeholder="filter…" spellcheck="false" />
+              <button id="btn-map-zin" class="map-tool-btn" title="Zoom in">+</button>
+              <button id="btn-map-zout" class="map-tool-btn" title="Zoom out">−</button>
+              <button id="btn-map-fit" class="map-tool-btn" title="Fit & center graph">⌖</button>
+              <button id="btn-map-sim" class="map-tool-btn" title="Re-energize physics">↻</button>
+              <button id="btn-map-expand" class="map-tool-btn" title="Expand / collapse Code Map fullscreen">⛶</button>
+            </div>
+            <div class="map-legend">
+              <span><i class="lg-dot mod"></i>Mod</span>
+              <span><i class="lg-dot new"></i>New</span>
+              <span><i class="lg-dot hot"></i>Active</span>
+              <span class="lg-hint">Drag nodes · Scroll zoom · Click file</span>
+            </div>
+          </div>
+          <div id="arch-view" class="arch-view hidden"></div>
+          <div id="log-view" class="log-view hidden"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ── BOTTOM TACTICAL STATUS BAR ──────────────────────────────────── -->
+    <footer id="status-footer" class="status-footer">
+      <div class="sf-left">
+        <span class="sf-live"><i class="sf-dot"></i>ONLINE</span>
+        <span class="sf-sep">│</span>
+        <span id="sf-repo" class="sf-repo">—</span>
+        <span class="sf-sep">│</span>
+        <span id="sf-branch" class="sf-branch">—</span>
+        <span id="sf-diff" class="sf-diff"></span>
+        <span class="sf-sep">│</span>
+        <span id="sf-ptys" class="sf-dim">0 PTYs</span>
+      </div>
+      <div id="sf-ticker" class="sf-ticker" title="Click to open live Event Log"></div>
+      <div class="sf-right">
+        <span id="sf-lang" class="sf-dim">—</span>
+        <span class="sf-sep">│</span>
+        <span class="sf-dim">UTF-8</span>
+        <span class="sf-sep">│</span>
+        <span class="sf-ver">✦ MC EXTREME</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ── NEW SESSION MODAL ─────────────────────────────────────────────── -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>✦ Open Project Session</span>
+        <button id="modal-close" class="btn-mini">✕</button>
+      </div>
+      <div class="modal-input-row">
+        <input id="modal-path-input" type="text" placeholder="/home/zayn/my-project" spellcheck="false" />
+        <button id="modal-open-btn" class="btn-gold">Open</button>
+      </div>
+      <div class="modal-hint">Quick pick from your workspace folders:</div>
+      <div id="modal-dir-list" class="modal-dir-list"></div>
+    </div>
+  </div>
+
+  <!-- ── COMMAND PALETTE (Ctrl+K / Ctrl+P) ─────────────────────────────── -->
+  <div id="palette-overlay" class="modal-overlay hidden">
+    <div class="modal-card palette-card">
+      <input id="palette-input" class="palette-input" type="text" placeholder="Type a command, file name, or dev task…" spellcheck="false" />
+      <div id="palette-list" class="palette-list"></div>
+    </div>
+  </div>
+
+  <script src="/static/vendor/xterm.js"></script>
+  <script src="/static/vendor/addon-fit.js"></script>
+  <script src="/static/vendor/addon-web-links.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

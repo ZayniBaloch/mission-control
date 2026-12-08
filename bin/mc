@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real repo directory even when invoked via symlink in ~/.local/bin/mc
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+
+TARGET="${1:-$PWD}"
+if [[ ! -d "$TARGET" ]]; then
+  echo "Not a directory: $TARGET" >&2
+  exit 1
+fi
+TARGET="$(cd "$TARGET" && pwd)"
+
+nohup python3 "$REPO_DIR/app.py" "$TARGET" >/dev/null 2>&1 &
+disown

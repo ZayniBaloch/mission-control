@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONF="$HOME/.config/tmux/mc.conf"
+TMUX_SOCK="mc"
+
+if [[ "${1:-}" == "ls" ]]; then
+  tmux -L "$TMUX_SOCK" ls 2>/dev/null || echo "No active Mission Control sessions."
+  exit 0
+fi
+
+if [[ "${1:-}" == "kill" ]]; then
+  if [[ -n "${2:-}" ]]; then
+    tmux -L "$TMUX_SOCK" kill-session -t "$2" 2>/dev/null && echo "Killed $2" || echo "No session named $2"
+  else
+    tmux -L "$TMUX_SOCK" kill-server 2>/dev/null && echo "Closed all Mission Control sessions." || echo "No active Mission Control sessions."
+  fi
+  exit 0
+fi
+
+DIR="${1:-$PWD}"
+DIR="$(cd "$DIR" && pwd)"
+NAME="$(basename "$DIR" | tr -cs 'A-Za-z0-9_-' '-' | sed 's/^-//;s/-$//')"
+[[ -z "$NAME" ]] && NAME="home"
+
+if tmux -L "$TMUX_SOCK" has-session -t "$NAME" 2>/dev/null; then
+  exec tmux -L "$TMUX_SOCK" attach-session -t "$NAME"
+fi
+
+# Tab 1: AGENTS (34% agy | 33% opencode | 33% AI POV 60% + Pulse 40%)
+tmux -L "$TMUX_SOCK" -f "$CONF" new-session -d -s "$NAME" -n "AGENTS" -c "$DIR" \
+  "MC_QUIET=1 zsh -ic 'clear; agy; exec zsh'"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.1" @mc_title "⚡ ANTIGRAVITY"
+
+tmux -L "$TMUX_SOCK" split-window -h -p 66 -t "$NAME:1.1" -c "$DIR" \
+  "MC_QUIET=1 zsh -ic 'clear; opencode; exec zsh'"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.2" @mc_title "◆ OPENCODE"
+
+tmux -L "$TMUX_SOCK" split-window -h -p 50 -t "$NAME:1.2" -c "$DIR" \
+  "python3 '$HOME/.local/lib/mc/mc-aipov.py' '$DIR'"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.3" @mc_title "👁 AI POV"
+
+tmux -L "$TMUX_SOCK" split-window -v -p 40 -t "$NAME:1.3" -c "$DIR" \
+  "python3 '$HOME/.local/lib/mc/mc-pulse.py' '$DIR'"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.4" @mc_title "🌐 PULSE"
+
+# Tab 2: GIT (lazygit)
+tmux -L "$TMUX_SOCK" new-window -t "$NAME:2" -n "GIT" -c "$DIR" \
+  "MC_QUIET=1 zsh -ic 'lazygit; exec zsh'"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:2.1" @mc_title "⎇ LAZYGIT"
+
+# Tab 3: CODE (nvim + shell)
+tmux -L "$TMUX_SOCK" new-window -t "$NAME:3" -n "CODE" -c "$DIR" \
+  "MC_QUIET=1 zsh -ic 'nvim .; exec zsh'"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:3.1" @mc_title "✎ NEOVIM"
+tmux -L "$TMUX_SOCK" split-window -v -p 25 -t "$NAME:3.1" -c "$DIR" \
+  "MC_QUIET=1 exec zsh"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:3.2" @mc_title "❯ SHELL"
+
+# Tab 4: SYS (btop)
+tmux -L "$TMUX_SOCK" new-window -t "$NAME:4" -n "SYS" -c "$DIR" \
+  "btop"
+tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:4.1" @mc_title "📊 SYSTEM"
+
+tmux -L "$TMUX_SOCK" select-window -t "$NAME:1"
+tmux -L "$TMUX_SOCK" select-pane -t "$NAME:1.1"
+
+exec tmux -L "$TMUX_SOCK" attach-session -t "$NAME"
