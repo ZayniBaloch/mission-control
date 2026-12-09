@@ -2,8 +2,8 @@
 Type=Application
 Name=Mission Control
 Comment=AI Agent Cockpit for Antigravity and OpenCode
-Exec=python3 /home/zayn/Projects/mission-control/app.py /home/zayn/persyst
-Icon=mission-control
+Exec=python3 /home/zayn/Projects/mission-control/app.py %f
+Icon=dev.zayn.MissionControl
 Terminal=false
 Categories=Development;System;
 StartupWMClass=dev.zayn.MissionControl

@@ -1,15 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#141824"/>
-      <stop offset="100%" stop-color="#07080c"/>
+    <linearGradient id="mcBg" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#191e2c"/>
+      <stop offset="52%" stop-color="#0e111a"/>
+      <stop offset="100%" stop-color="#07080d"/>
     </linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#f6d38b"/>
-      <stop offset="100%" stop-color="#d49642"/>
+    <radialGradient id="mcGlow" cx="50%" cy="32%" r="58%">
+      <stop offset="0%" stop-color="#e0af68" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#56d4ff" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#07080d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mcBorder" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f3cb84" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#3a4563" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#e0af68" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="mcGold" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#fde4a8"/>
+      <stop offset="55%" stop-color="#e0af68"/>
+      <stop offset="100%" stop-color="#b87e34"/>
+    </linearGradient>
+    <linearGradient id="mcArc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7cdfff" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#e0af68" stop-opacity="0.85"/>
     </linearGradient>
   </defs>
-  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)" stroke="#e0af68" stroke-opacity="0.45" stroke-width="3"/>
-  <path d="M64 24 L73 55 L104 64 L73 73 L64 104 L55 73 L24 64 L55 55 Z" fill="url(#gold)"/>
-  <circle cx="64" cy="64" r="7" fill="#07080c"/>
+
+  <!-- Rounded obsidian squircle -->
+  <rect x="28" y="28" width="456" height="456" rx="108" fill="url(#mcBg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="108" fill="url(#mcGlow)"/>
+  <rect x="33" y="33" width="446" height="446" rx="103" fill="none" stroke="url(#mcBorder)" stroke-width="10"/>
+
+  <!-- Subtle precision compass ring -->
+  <circle cx="256" cy="256" r="146" fill="none" stroke="#2a334a" stroke-width="6"/>
+  <path d="M 152 152 A 146 146 0 0 1 360 152" fill="none" stroke="url(#mcArc)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M 360 360 A 146 146 0 0 1 152 360" fill="none" stroke="url(#mcGold)" stroke-opacity="0.55" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Clean geometric 4-point beacon mark -->
+  <path d="M 256 126 L 284 228 L 386 256 L 284 284 L 256 386 L 228 284 L 126 256 L 228 228 Z" fill="url(#mcGold)"/>
+  <circle cx="256" cy="256" r="24" fill="#0b0e16"/>
+  <circle cx="256" cy="256" r="9" fill="#56d4ff"/>
 </svg>

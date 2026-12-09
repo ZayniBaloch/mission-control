@@ -1,0 +1,6 @@
+aiohttp>=3.9
+
+# PyGObject and WebKitGTK are system packages, not reliably pip-installable:
+#   Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0
+#   Fedora:        sudo dnf install python3-gobject gtk4 webkitgtk6.0
+# Also required: git, ripgrep (rg), iproute2 (ss), zsh, xdg-utils

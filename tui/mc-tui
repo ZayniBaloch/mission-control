@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CONF="$HOME/.config/tmux/mc.conf"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CONF="${MC_TMUX_CONF:-$HERE/mc.conf}"
 TMUX_SOCK="mc"
 
 if [[ "${1:-}" == "ls" ]]; then
@@ -37,11 +38,11 @@ tmux -L "$TMUX_SOCK" split-window -h -p 66 -t "$NAME:1.1" -c "$DIR" \
 tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.2" @mc_title "◆ OPENCODE"
 
 tmux -L "$TMUX_SOCK" split-window -h -p 50 -t "$NAME:1.2" -c "$DIR" \
-  "python3 '$HOME/.local/lib/mc/mc-aipov.py' '$DIR'"
+  "python3 '$HERE/mc-aipov.py' '$DIR'"
 tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.3" @mc_title "👁 AI POV"
 
 tmux -L "$TMUX_SOCK" split-window -v -p 40 -t "$NAME:1.3" -c "$DIR" \
-  "python3 '$HOME/.local/lib/mc/mc-pulse.py' '$DIR'"
+  "python3 '$HERE/mc-pulse.py' '$DIR'"
 tmux -L "$TMUX_SOCK" set-option -p -t "$NAME:1.4" @mc_title "🌐 PULSE"
 
 # Tab 2: GIT (lazygit)

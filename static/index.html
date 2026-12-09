@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mission Control</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/static/vendor/xterm.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
@@ -12,7 +13,7 @@
     <!-- ── TOP HARDWARE & SYSTEM TELEMETRY HUD BAR ─────────────────────── -->
     <header id="hud-bar" class="hud-bar">
       <div class="hud-left">
-        <span class="hud-brand"><i class="brand-glyph">✦</i> MC</span>
+        <span class="hud-brand"><img src="/favicon.svg" class="hud-logo" alt="" /> MC</span>
         <span class="hud-sep"></span>
 
         <div class="hud-metric" title="CPU usage + rolling sparkline & per-core load">
@@ -55,9 +56,34 @@
           <span class="hm-lbl">LOAD</span>
           <span id="hud-load" class="hm-val mono-dim">0.00</span>
         </div>
+
+        <span class="hud-sep"></span>
+        <div id="hud-tok-wrap" class="hud-metric hud-clickable" title="Live AI Token Usage & Context Window (click to inspect)">
+          <span class="hm-lbl">TOK</span>
+          <span id="hud-tok" class="hm-val tok-val">—</span>
+          <span id="hud-ctx" class="hm-sub"></span>
+        </div>
       </div>
 
       <div class="hud-right">
+        <div class="notif-wrap">
+          <button id="btn-toggle-notify" class="hud-btn hud-icon-btn active" title="Notifications & completion chime">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5a3.5 3.5 0 0 1 7 0c0 3 1.5 4 1.5 4H3s1.5-1 1.5-4"/><path d="M6.7 13a1.5 1.5 0 0 0 2.6 0"/></svg>
+            <span id="notif-badge" class="notif-badge hidden">0</span>
+          </button>
+          <div id="notif-drawer" class="notif-drawer hidden">
+            <div class="notif-hdr">
+              <span>NOTIFICATIONS</span>
+              <div class="notif-hdr-btns">
+                <button id="btn-notif-mute" class="btn-tiny" title="Toggle desktop alerts & chime">Sound ON</button>
+                <button id="btn-notif-clear" class="btn-tiny">Clear</button>
+              </div>
+            </div>
+            <div id="notif-list" class="notif-list">
+              <div class="notif-empty">No notifications yet.</div>
+            </div>
+          </div>
+        </div>
         <div class="hud-zoom-grp" title="Adjust terminal & code font size">
           <button id="btn-font-dec" class="hud-btn-sm">A−</button>
           <button id="btn-font-inc" class="hud-btn-sm">A+</button>
@@ -74,9 +100,15 @@
       <aside id="sidebar" class="pane sidebar">
         <div class="sidebar-actions">
           <button id="btn-new-session" class="btn-gold" title="Add project workspace">+ New</button>
-          <button id="btn-toggle-split" class="btn-icon" title="Split agy & opencode (Alt+S)">◫</button>
-          <button id="btn-toggle-explorer" class="btn-icon active" title="Toggle Explorer">▤</button>
-          <button id="btn-toggle-right" class="btn-icon active" title="Toggle AI POV & Code Map">◈</button>
+          <button id="btn-toggle-split" class="btn-icon" title="Split agy & opencode (Alt+S)">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="8" y1="2.5" x2="8" y2="13.5"/></svg>
+          </button>
+          <button id="btn-toggle-explorer" class="btn-icon active" title="Toggle Explorer">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
+          </button>
+          <button id="btn-toggle-right" class="btn-icon active" title="Toggle AI POV & Code Map">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="10" y1="2.5" x2="10" y2="13.5"/></svg>
+          </button>
         </div>
 
         <div class="section-label">
@@ -87,13 +119,19 @@
 
         <!-- QUICK AGENT MACROS -->
         <div class="macros-wrap">
-          <div class="section-label"><span>AGENT MACROS</span><span class="count-pill">⚡</span></div>
-          <div class="macros-grid">
-            <button class="macro-btn" data-macro="Review my current git diff and flag any bugs or edge cases.">Review Diff</button>
-            <button class="macro-btn" data-macro="Run the test suite and fix any failing tests.">Fix Tests</button>
-            <button class="macro-btn" data-macro="Summarize this repository's architecture and key entrypoints.">Map Repo</button>
-            <button class="macro-btn" data-macro="Check git status and suggest a clean commit message.">Commit Msg</button>
+          <div class="section-label">
+            <span>AGENT MACROS</span>
+            <button id="btn-add-macro" class="btn-tiny" title="Add custom agent macro">+ Add</button>
           </div>
+          <div id="macro-add-box" class="macro-add-box hidden">
+            <input id="macro-in-label" type="text" placeholder="Label (e.g. Audit SQL)" spellcheck="false" />
+            <input id="macro-in-prompt" type="text" placeholder="Prompt to send to active agent…" spellcheck="false" />
+            <div class="macro-add-actions">
+              <button id="btn-macro-cancel" class="btn-tiny">Cancel</button>
+              <button id="btn-macro-save" class="btn-tiny" style="color:var(--gold);border-color:var(--gold-ring)">Save</button>
+            </div>
+          </div>
+          <div id="macros-grid" class="macros-grid"></div>
         </div>
 
         <!-- LOCALHOST -->
@@ -114,19 +152,23 @@
           <div class="agent-tabs">
             <button class="agent-tab active" data-agent="agy" title="Alt+1">
               <span class="dot" id="dot-agy"></span>
-              <span>⚡ Antigravity</span>
+              <svg class="agent-ico agy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13 13.5H10.4L8 7.8 5.6 13.5H3L8 2.2Z"/><path d="M5.2 10.6h5.6" stroke-opacity="0.7"/></svg>
+              <span>Antigravity</span>
             </button>
             <button class="agent-tab" data-agent="opencode" title="Alt+2">
               <span class="dot" id="dot-opencode"></span>
-              <span>◆ OpenCode</span>
+              <svg class="agent-ico opencode" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 13.2 5v6L8 14 2.8 11V5L8 2Z"/><path d="M6.2 6.5 4.7 8l1.5 1.5M9.8 6.5 11.3 8 9.8 9.5"/></svg>
+              <span>OpenCode</span>
             </button>
             <button class="agent-tab" data-agent="shell" title="Alt+3">
               <span class="dot" id="dot-shell"></span>
-              <span>❯ Shell</span>
+              <svg class="agent-ico shell" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5 7 8 3.5 11"/><line x1="8.5" y1="11" x2="12.5" y2="11"/></svg>
+              <span>Shell</span>
             </button>
           </div>
           <div class="term-controls">
             <span id="active-branch-pill" class="branch-chip"></span>
+            <button id="btn-redraw-agent" class="btn-mini hidden" title="Repaint the OpenCode view (recovers a blank chat)">⟳ Redraw</button>
             <button id="btn-restart-agent" class="btn-mini" title="Restart active terminal">↻ Restart</button>
           </div>
         </div>
@@ -137,11 +179,15 @@
         <div id="term-grid" class="term-grid single">
           <div id="slot-primary" class="term-slot">
             <div class="slot-label" id="slot-primary-label">⚡ ANTIGRAVITY (agy)</div>
-            <div class="term-pad"><div id="xterm-primary" class="xterm-host"></div></div>
+            <div class="term-pad" id="term-pad-primary">
+              <div id="xterm-agy" class="xterm-host"></div>
+              <div id="xterm-opencode" class="xterm-host hidden"></div>
+              <div id="xterm-shell" class="xterm-host hidden"></div>
+            </div>
           </div>
           <div id="slot-secondary" class="term-slot hidden">
             <div class="slot-label">◆ OPENCODE</div>
-            <div class="term-pad"><div id="xterm-secondary" class="xterm-host"></div></div>
+            <div class="term-pad" id="term-pad-secondary"></div>
           </div>
         </div>
       </main>
@@ -182,7 +228,10 @@
         <div id="aipov-pane" class="pane aipov-pane">
           <div class="pane-header aipov-header">
             <div class="aipov-title-group">
-              <span class="pov-badge">👁 POV</span>
+              <span class="pov-badge">
+                <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"/><circle cx="8" cy="8" r="1.8"/></svg>
+                POV
+              </span>
               <span id="pov-filename" class="pov-filename">Waiting…</span>
             </div>
             <div class="aipov-controls">
@@ -190,15 +239,21 @@
               <div class="seg-group">
                 <button id="btn-mode-code" class="seg-btn active">Code</button>
                 <button id="btn-mode-diff" class="seg-btn">Diff</button>
-                <button id="btn-mode-git" class="seg-btn">Git</button>
+                <button id="btn-mode-git" class="seg-btn">Git<span id="git-tab-badge" class="seg-badge hidden"></span></button>
                 <button id="btn-mode-stats" class="seg-btn">Stats</button>
+                <button id="btn-mode-tokens" class="seg-btn" title="Live AI Token Usage & Context">Tok</button>
+                <button id="btn-mode-mcp" class="seg-btn" title="Unified MCP Server Hub (AGY + OpenCode)">MCP</button>
+                <button id="btn-mode-harness" class="seg-btn" title="Meta-Harness: Worktrees, Verify Loop & API Bridge">Run</button>
+                <button id="btn-mode-persyst" class="seg-btn" title="Project Memory (ScopeKeep)">Mem</button>
               </div>
             </div>
           </div>
+          <div id="pov-tabs" class="pov-tabs hidden"></div>
           <div id="pov-subbar" class="pov-subbar">
             <span id="pov-path" class="pov-path">—</span>
             <div class="pov-sub-actions">
               <span id="pov-meta" class="pov-meta"></span>
+              <button id="btn-file-mem" class="btn-tiny" title="Inspect project memory & decisions for this file">Mem</button>
               <button id="btn-copy-path" class="btn-tiny" title="Copy relative path">Copy</button>
             </div>
           </div>
@@ -211,12 +266,16 @@
         <div id="codemap-pane" class="pane codemap-pane">
           <div class="pane-header">
             <div class="codemap-title-group">
-              <span class="map-badge">◈ RADAR</span>
+              <span class="map-badge">
+                <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="5.8" stroke-opacity="0.45"/><circle cx="8" cy="8" r="2.6"/><path d="M8 8l4.1-4.1"/></svg>
+                RADAR
+              </span>
               <span id="map-file-count" class="count-pill">0 files</span>
             </div>
             <div class="seg-group">
               <button id="btn-map-files" class="seg-btn active">Map</button>
               <button id="btn-map-arch" class="seg-btn">Arch</button>
+              <button id="btn-map-architectures" class="seg-btn" title="Deep System Architecture Blueprint, Modules & APIs">Architectures</button>
               <button id="btn-map-log" class="seg-btn">Log</button>
             </div>
           </div>
@@ -239,6 +298,7 @@
             </div>
           </div>
           <div id="arch-view" class="arch-view hidden"></div>
+          <div id="architectures-view" class="architectures-view hidden"></div>
           <div id="log-view" class="log-view hidden"></div>
         </div>
       </section>
@@ -255,6 +315,10 @@
         <span id="sf-diff" class="sf-diff"></span>
         <span class="sf-sep">│</span>
         <span id="sf-ptys" class="sf-dim">0 PTYs</span>
+        <span class="sf-sep">│</span>
+        <span id="sf-mcp" class="sf-dim sf-clickable" title="Click to open MCP Server Hub">MCP 0</span>
+        <span class="sf-sep">│</span>
+        <span id="sf-persyst" class="sf-dim sf-clickable" title="Click to open Project Memory">Memory</span>
       </div>
       <div id="sf-ticker" class="sf-ticker" title="Click to open live Event Log"></div>
       <div class="sf-right">
