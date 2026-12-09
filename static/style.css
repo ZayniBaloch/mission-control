@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-void: #07080b;
   --bg-panel: #0c0e13;
   --bg-elev: #10131b;
@@ -50,7 +51,7 @@ html, body {
   flex-direction: column;
   width: 100vw;
   height: 100vh;
-  overflow: hidden;
+  overflow: clip;
 }
 
 /* ── TOP TELEMETRY HUD BAR ─────────────────────────────────────────────── */
@@ -180,7 +181,7 @@ html, body {
   min-height: 0;
   width: 100%;
   background: var(--bg-void);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .pane {
@@ -189,7 +190,7 @@ html, body {
   min-width: 0;
   min-height: 0;
   background: var(--bg-panel);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .splitter {
@@ -288,7 +289,9 @@ html, body {
 
 .sessions-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 8px 6px;
   display: flex;
   flex-direction: column;
@@ -374,7 +377,7 @@ html, body {
 .live-pill.live { background: var(--green-soft); border: 1px solid rgba(74, 222, 128, 0.4); color: var(--green); }
 .live-pill.idle { background: var(--bg-card); border: 1px solid var(--border); color: var(--text-mute); }
 
-.localhost-list { padding: 4px 8px 8px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; }
+.localhost-list { padding: 4px 8px 8px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 5px; }
 .lh-card {
   display: flex;
   align-items: center;
@@ -519,7 +522,7 @@ html, body {
   text-transform: uppercase;
   border-bottom: 1px solid rgba(255, 255, 255, 0.03);
 }
-.file-tree { flex: 1; overflow-y: auto; padding: 4px 4px 10px; }
+.file-tree { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 4px 10px; }
 .tree-row {
   display: flex; align-items: center; justify-content: space-between; gap: 5px;
   height: 22px; padding-right: 7px; border-radius: 5px; cursor: pointer;
@@ -545,7 +548,7 @@ html, body {
 }
 .search-box-wrap input:focus { border-color: var(--gold); }
 .rg-count { font-family: var(--font-mono); font-size: 9.5px; color: var(--gold); }
-.rg-results { flex: 1; overflow-y: auto; padding: 4px 6px; display: flex; flex-direction: column; gap: 4px; }
+.rg-results { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; display: flex; flex-direction: column; gap: 4px; }
 .rg-hit {
   padding: 5px 7px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border);
   cursor: pointer; transition: all 110ms;
@@ -591,7 +594,7 @@ html, body {
 .pov-meta { color: var(--gold); white-space: nowrap; }
 
 .pov-viewer {
-  flex: 1; overflow: auto; background: var(--bg-void);
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--bg-void);
   font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; padding: 6px 0; user-select: text;
 }
 
@@ -690,7 +693,7 @@ html, body {
 .lg-dot.new { background: var(--green); }
 .lg-dot.hot { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
 
-.arch-view { flex: 1; overflow-y: auto; padding: 10px 12px; background: #07080c; display: flex; flex-direction: column; }
+.arch-view { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px; background: #07080c; display: flex; flex-direction: column; }
 .arch-card { background: var(--bg-card); border: 1px solid var(--border-hi); border-radius: 8px; padding: 8px 10px; }
 .arch-card.active-mod { border-color: var(--gold-ring); }
 .arch-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; }
@@ -702,7 +705,7 @@ html, body {
 .arch-arrow { text-align: center; color: var(--text-mute); font-size: 11px; line-height: 15px; }
 
 /* TIMELINE LOG */
-.log-view { flex: 1; overflow-y: auto; padding: 6px 8px; background: #07080c; display: flex; flex-direction: column; gap: 4px; }
+.log-view { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px; background: #07080c; display: flex; flex-direction: column; gap: 4px; }
 .log-row {
   display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: 5px;
   background: var(--bg-panel); border: 1px solid var(--border); font-family: var(--font-mono); font-size: 10.5px;
@@ -1046,9 +1049,9 @@ html, body {
 .mcp-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .mcp-field { display: flex; flex-direction: column; gap: 3px; }
 .mcp-field label { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; color: var(--text-mute); text-transform: uppercase; }
-.mcp-field input, .mcp-field select {
+.mcp-field input:not([type="checkbox"]), .mcp-field select {
   height: 26px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border-hi);
-  background: var(--bg-void); color: var(--text); font-family: var(--font-mono); font-size: 10.5px; outline: none;
+  background-color: var(--bg-void); color: var(--text); font-family: var(--font-mono); font-size: 10.5px; outline: none;
 }
 .mcp-field input:focus, .mcp-field select:focus { border-color: var(--gold); }
 .mcp-form-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1138,8 +1141,8 @@ html, body {
   padding: 5px 7px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border);
 }
 .git-branch-sel {
-  flex: 1; min-width: 95px; height: 22px; padding: 0 6px; border-radius: 5px;
-  border: 1px solid var(--border-hi); background: var(--bg-void); color: var(--purple);
+  flex: 1; min-width: 95px; height: 22px; padding: 0 22px 0 7px; border-radius: 5px;
+  border: 1px solid var(--border-hi); background-color: var(--bg-void); color: var(--purple);
   font-family: var(--font-mono); font-size: 10px; font-weight: 600; outline: none;
 }
 .git-sync-badge { font-family: var(--font-mono); font-size: 9.5px; color: var(--cyan); padding: 0 3px; }
@@ -1162,9 +1165,9 @@ html, body {
 .harness-card.passed { border-color: rgba(74, 222, 128, 0.5); }
 .harness-card.failed, .harness-card.budget_stopped { border-color: rgba(247, 118, 142, 0.5); }
 .harness-row { display: flex; align-items: center; gap: 5px; }
-.harness-row input, .harness-row select, .harness-textarea {
+.harness-row input:not([type="checkbox"]), .harness-row select, .harness-textarea {
   height: 25px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border-hi);
-  background: var(--bg-void); color: var(--text); font-family: var(--font-mono); font-size: 10.5px; outline: none;
+  background-color: var(--bg-void); color: var(--text); font-family: var(--font-mono); font-size: 10.5px; outline: none;
 }
 .harness-row input:focus, .harness-row select:focus, .harness-textarea:focus { border-color: var(--gold); }
 .harness-textarea { height: auto; min-height: 44px; padding: 5px 8px; resize: vertical; width: 100%; }
@@ -1245,7 +1248,7 @@ html, body {
 /* ── V4 TACTILE MICRO-ANIMATIONS, SVG ICONS, POV TABS & WRITING CURSOR ─── */
 @keyframes fadeOverlay { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modalPop { from { opacity: 0; transform: translateY(-6px) scale(0.975); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes povEnter { from { opacity: 0.45; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes povEnter { from { opacity: 0.65; } to { opacity: 1; } }
 @keyframes lineWriteFlash {
   0% { background: rgba(224, 175, 104, 0.34); }
   100% { background: rgba(74, 222, 128, 0.09); }
@@ -1438,43 +1441,108 @@ html, body {
 .pov-tab-dot.mod { background: var(--gold); }
 .pov-tab-dot.del { background: var(--red); }
 
-/* ── HIGH-CONTRAST INPUTS / MEM VISIBILITY FIX ─────────────────────────── */
+/* ── HIGH-CONTRAST INPUTS / WEBKITGTK DARK CONTROLS FIX ────────────────── */
 input, textarea, select {
   color: #edf2fc;
+  color-scheme: dark;
 }
 input::placeholder, textarea::placeholder {
   color: #8492b0 !important;
   opacity: 1;
 }
-select option {
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: #111521;
+  color: #f1f5ff;
+  border: 1px solid #36405b;
+  border-radius: 5px;
+  padding: 0 24px 0 8px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239aa8c7' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 11px 11px;
+}
+select:hover {
+  border-color: #4a567a;
+  background-color: #151a28;
+}
+select option, select optgroup {
   background-color: #131724;
   color: #edf2fc;
 }
-.persyst-panel .harness-row input,
+input[type="number"] {
+  -webkit-appearance: none;
+  appearance: textfield;
+  background-color: #111521;
+  color: #f1f5ff;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px !important;
+  height: 13px !important;
+  min-width: 13px;
+  padding: 0 !important;
+  border-radius: 3px;
+  border: 1px solid #445070;
+  background-color: #111521;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+input[type="checkbox"]:hover {
+  border-color: var(--gold-ring);
+}
+input[type="checkbox"]:checked {
+  background-color: var(--gold);
+  border-color: var(--gold);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none' stroke='%23090b10' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5.2 4.1 7.3 8 2.8'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 9px 9px;
+}
+.persyst-panel .harness-row input:not([type="checkbox"]),
 .persyst-panel .harness-row select,
-.harness-panel .harness-row input,
+.harness-panel .harness-row input:not([type="checkbox"]),
 .harness-panel .harness-row select,
 .harness-panel .harness-textarea,
-.mcp-panel .mcp-field input,
+.mcp-panel .mcp-field input:not([type="checkbox"]),
 .mcp-panel .mcp-field select,
 .mcp-panel .mcp-field textarea {
-  background: #111521;
+  background-color: #111521;
   border-color: #36405b;
   color: #f1f5ff;
   font-size: 11px;
   height: 27px;
 }
+.persyst-panel .harness-row select,
+.harness-panel .harness-row select,
+.mcp-panel .mcp-field select {
+  padding-right: 24px;
+}
 .harness-panel .harness-textarea,
 .mcp-panel .mcp-field textarea { height: auto; }
-.persyst-panel .harness-row input:focus,
+.persyst-panel .harness-row input:not([type="checkbox"]):focus,
 .persyst-panel .harness-row select:focus,
-.harness-panel .harness-row input:focus,
+.harness-panel .harness-row input:not([type="checkbox"]):focus,
 .harness-panel .harness-row select:focus,
 .harness-panel .harness-textarea:focus,
-.mcp-panel .mcp-field input:focus,
+.mcp-panel .mcp-field input:not([type="checkbox"]):focus,
 .mcp-panel .mcp-field select:focus,
 .mcp-panel .mcp-field textarea:focus {
-  background: #151a28;
+  background-color: #151a28;
   border-color: var(--gold);
   box-shadow: 0 0 0 2px rgba(224, 175, 104, 0.16);
 }
@@ -1515,7 +1583,7 @@ select option {
 
 /* ── ARCHITECTURES BLUEPRINT TAB (BOTTOM-RIGHT RADAR) ──────────────────── */
 .architectures-view {
-  flex: 1; overflow-y: auto; padding: 9px 11px; background: #07080d;
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 9px 11px; background: #07080d;
   display: flex; flex-direction: column; gap: 9px;
 }
 .arch2-bar {

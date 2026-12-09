@@ -953,6 +953,11 @@
     state.openDirs.clear();
     mapCollapsed.clear();
     lastGraphSig = "";
+    lastRenderedPovMode = null;
+    povPendingBgRender = false;
+    clearTimeout(povPendingBgTimer);
+    povPendingBgTimer = null;
+    for (const k of Object.keys(povDataSigs)) delete povDataSigs[k];
     const cur = activeSessionObj();
     if (cur?.path) restoreWorkspaceState(cur.path);
     renderSessions();
@@ -1245,23 +1250,100 @@
     }).join("");
   }
 
+  let povScrollingUntil = 0;
+  let lastUserPovScrollAt = 0;
+  let povPendingBgRender = false;
+  let povPendingBgTimer = null;
+  let lastRenderedPovMode = null;
+  const povDataSigs = {};
+
+  function isPovUserBusy() {
+    if (Date.now() < povScrollingUntil) return true;
+    const viewer = document.getElementById("pov-viewer");
+    const ae = document.activeElement;
+    if (viewer && ae && viewer.contains(ae) && ae.tagName === "SELECT") return true;
+    return false;
+  }
+
+  function flushPendingPovRender() {
+    if (!povPendingBgRender) return;
+    if (isPovUserBusy()) {
+      clearTimeout(povPendingBgTimer);
+      povPendingBgTimer = setTimeout(flushPendingPovRender, 240);
+      return;
+    }
+    povPendingBgRender = false;
+    clearTimeout(povPendingBgTimer);
+    povPendingBgTimer = null;
+    renderPov();
+  }
+
+  function scheduleBackgroundPovRender() {
+    if (isPovUserBusy()) {
+      povPendingBgRender = true;
+      clearTimeout(povPendingBgTimer);
+      povPendingBgTimer = setTimeout(flushPendingPovRender, 260);
+      return;
+    }
+    renderPov();
+  }
+
+  function renderPovIfChanged(mode, payload) {
+    let sig = "";
+    try { sig = JSON.stringify(payload ?? null); } catch (_) { sig = String(Date.now()); }
+    if (state.povMode !== mode) {
+      povDataSigs[mode] = sig;
+      return;
+    }
+    if (lastRenderedPovMode === mode && povDataSigs[mode] === sig) return;
+    povDataSigs[mode] = sig;
+    scheduleBackgroundPovRender();
+  }
+
+  function scrollPovToElement(el) {
+    const viewer = document.getElementById("pov-viewer");
+    if (!viewer || !el || !viewer.contains(el)) return;
+    const vRect = viewer.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const targetTop = viewer.scrollTop + (eRect.top - vRect.top) - (viewer.clientHeight / 2) + (eRect.height / 2);
+    viewer.scrollTop = Math.max(0, targetTop);
+  }
+
   function setPovMode(mode, persist = true) {
+    const modeChanged = state.povMode !== mode;
     state.povMode = mode;
     state.commitPreview = null;
+    povPendingBgRender = false;
+    clearTimeout(povPendingBgTimer);
+    povPendingBgTimer = null;
     for (const m of ["code", "diff", "git", "stats", "tokens", "mcp", "harness", "persyst"]) {
       document.getElementById(`btn-mode-${m}`)?.classList.toggle("active", m === mode);
     }
-    if (mode === "git") refreshGitPanel();
-    else if (mode === "stats") refreshStatsPanel();
-    else if (mode === "tokens") refreshTokens();
-    else if (mode === "mcp") refreshMcp();
-    else if (mode === "harness") refreshHarness();
-    else if (mode === "persyst") refreshPersyst(true);
-    else renderPov();
+    if (mode === "git") {
+      if (state.gitData) renderPov();
+      refreshGitPanel();
+    } else if (mode === "stats") {
+      if (state.statsData) renderPov();
+      refreshStatsPanel();
+    } else if (mode === "tokens") {
+      if (state.tokensData) renderPov();
+      refreshTokens();
+    } else if (mode === "mcp") {
+      if (state.mcpData) renderPov();
+      refreshMcp();
+    } else if (mode === "harness") {
+      if (state.harnessData) renderPov();
+      refreshHarness();
+    } else if (mode === "persyst") {
+      if (state.persystData) renderPov();
+      refreshPersyst(true);
+    } else {
+      renderPov();
+    }
     renderPovTabs();
     const pov = document.getElementById("pov-viewer");
     if (pov) {
-      pov.scrollTop = 0;
+      if (modeChanged) pov.scrollTop = 0;
       pov.classList.remove("pov-enter");
       void pov.offsetWidth;
       pov.classList.add("pov-enter");
@@ -1295,13 +1377,13 @@
           sf.textContent = cnt > 0 ? `Memory · ${cnt}` : (st.running ? "Memory · live" : (st.db_exists ? "Memory · standby" : "Memory · ready"));
         }
       }
-      if (state.povMode === "persyst") renderPov();
+      renderPovIfChanged("persyst", { data, err: state.persystError, loading: state.persystLoading, sort: state.persystSort });
     } catch (e) {
       state.persystLoading = false;
       state.persystError = String(e?.message || e || "Connection error");
       const sf = document.getElementById("sf-persyst");
       if (sf) sf.textContent = "Memory · err";
-      if (state.povMode === "persyst") renderPov();
+      renderPovIfChanged("persyst", { data: state.persystData, err: state.persystError, loading: false, sort: state.persystSort });
     }
   }
 
@@ -1313,28 +1395,31 @@
   async function refreshHarness() {
     if (!state.activeSessionId) return;
     try {
-      state.harnessData = await apiGet(`/api/harness?session=${state.activeSessionId}`);
+      const data = await apiGet(`/api/harness?session=${state.activeSessionId}`);
+      state.harnessData = data;
       if (!state.harnessLoopCmd && state.tasks?.length) {
         const testTask = state.tasks.find((t) => /test|check|lint|pytest/i.test(t.cmd)) || state.tasks[0];
         if (testTask) state.harnessLoopCmd = testTask.cmd;
       }
-      if (state.povMode === "harness") renderPov();
+      renderPovIfChanged("harness", data);
     } catch (_) {}
   }
 
   async function refreshGitPanel() {
     if (!state.activeSessionId) return;
     try {
-      state.gitData = await apiGet(`/api/git?session=${state.activeSessionId}`);
-      if (state.povMode === "git") renderPov();
+      const data = await apiGet(`/api/git?session=${state.activeSessionId}`);
+      state.gitData = data;
+      renderPovIfChanged("git", data);
     } catch (_) {}
   }
 
   async function refreshStatsPanel() {
     if (!state.activeSessionId) return;
     try {
-      state.statsData = await apiGet(`/api/stats?session=${state.activeSessionId}`);
-      if (state.povMode === "stats") renderPov();
+      const data = await apiGet(`/api/stats?session=${state.activeSessionId}`);
+      state.statsData = data;
+      renderPovIfChanged("stats", data);
     } catch (_) {}
   }
 
@@ -1362,7 +1447,7 @@
           if (ctxEl) ctxEl.textContent = "";
         }
       }
-      if (state.povMode === "tokens") renderPov();
+      renderPovIfChanged("tokens", t);
     } catch (_) {}
   }
 
@@ -1376,7 +1461,7 @@
         const s = m.summary;
         sfMcp.textContent = s.tools_total ? `MCP ${s.enabled}/${s.total} · ${s.tools_total}t` : `MCP ${s.enabled}/${s.total}`;
       }
-      if (state.povMode === "mcp") renderPov();
+      renderPovIfChanged("mcp", m);
     } catch (_) {}
   }
 
@@ -1391,15 +1476,31 @@
 
   function capturePovState() {
     const viewer = document.getElementById("pov-viewer");
+    const sameMode = lastRenderedPovMode === state.povMode;
+    if (!sameMode) {
+      return { focusId: null, fields: {}, scrollTop: 0, resetScroll: true };
+    }
     const ae = document.activeElement;
     const snap = {
       focusId: ae && viewer.contains(ae) ? ae.id : null,
       fields: {},
       scrollTop: viewer.scrollTop,
+      resetScroll: false,
     };
     viewer.querySelectorAll("input, select, textarea").forEach((el) => {
       if (!el.id) return;
-      snap.fields[el.id] = { value: el.value, start: el.selectionStart, end: el.selectionEnd };
+      const isCheck = el.type === "checkbox" || el.type === "radio";
+      const canSel = el.tagName === "TEXTAREA" || ["text", "search", "url", "tel", "password"].includes(el.type);
+      let start = null, end = null;
+      if (canSel) {
+        try { start = el.selectionStart; end = el.selectionEnd; } catch (_) {}
+      }
+      snap.fields[el.id] = {
+        value: el.value,
+        checked: isCheck ? el.checked : undefined,
+        start,
+        end,
+      };
     });
     return snap;
   }
@@ -1407,15 +1508,23 @@
   function restorePovState(snap) {
     if (!snap) return;
     const viewer = document.getElementById("pov-viewer");
+    if (snap.resetScroll) {
+      viewer.scrollTop = 0;
+      return;
+    }
     for (const [id, f] of Object.entries(snap.fields)) {
       const el = document.getElementById(id);
-      if (!el || el.value === f.value) continue;
-      el.value = f.value;
+      if (!el) continue;
+      if (f.checked !== undefined) {
+        el.checked = f.checked;
+      } else if (el.value !== f.value) {
+        el.value = f.value;
+      }
     }
     if (snap.focusId) {
       const el = document.getElementById(snap.focusId);
       if (el) {
-        el.focus();
+        try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
         const f = snap.fields[snap.focusId];
         if (f && f.start != null && el.setSelectionRange) {
           try { el.setSelectionRange(f.start, f.end); } catch (_) {}
@@ -1427,6 +1536,7 @@
 
   function renderPov() {
     const snap = capturePovState();
+    lastRenderedPovMode = state.povMode;
     renderPovInner();
     restorePovState(snap);
   }
@@ -1969,7 +2079,9 @@
         return;
       }
 
-      const needWire = !wired.agy || !wired.opencode;
+      const pinnedRoot = wired.pinned_root || "";
+      const pinnedSrcs = (wired.pinned_sources || []).join(", ");
+      const needWire = !wired.agy || !wired.opencode || Boolean(pinnedRoot);
       const ctxPack = state.persystContextPack;
       const cons = state.persystConsolidation;
       const stats = ps.stats || [];
@@ -2025,13 +2137,14 @@
               <span class="mcp-badge ${wired.opencode ? "opencode" : ""}">OC ${wired.opencode ? "✓" : "—"}</span>
             </div>
             <div class="ps-actions-row">
-              ${needWire ? `<button id="btn-ps-wire" class="btn-tiny" style="color:var(--green);border-color:rgba(74,222,128,0.45)" title="Register memory MCP in Antigravity & OpenCode">+ Wire MCP</button>` : ""}
+              ${needWire ? `<button id="btn-ps-wire" class="btn-tiny" style="color:${pinnedRoot ? "var(--amber)" : "var(--green)"};border-color:${pinnedRoot ? "rgba(245,158,11,0.5)" : "rgba(74,222,128,0.45)"}" title="Register dynamic workspace-scoped memory MCP in Antigravity & OpenCode">${pinnedRoot ? "⚡ Unpin MCP" : "+ Wire MCP"}</button>` : ""}
               <button data-ps-reconnect="1" class="btn-tiny" title="Restart & verify memory MCP bridge">↻ Reconnect</button>
               <button id="btn-ps-ingest" class="btn-tiny" title="Ingest recent git commits into project memory">↻ Ingest Git</button>
               <button id="btn-ps-watch" class="btn-tiny" title="Watch git repo every 5 min">◎ Watch</button>
               <button id="btn-ps-consolidate" class="btn-tiny" title="Review similar memories (non-destructive)">◈ Consolidate</button>
             </div>
           </div>
+          ${pinnedRoot ? `<div class="mcp-test-msg fail" style="display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--amber);background:rgba(245,158,11,0.12)"><span>⚠ Global ScopeKeep config (${escHtml(pinnedSrcs || "MCP")}) is pinned to <code>${escHtml(pinnedRoot)}</code>, so agent memories won't save to this workspace.</span><button data-ps-wire="1" class="btn-tiny" style="color:var(--amber)">Unpin</button></div>` : ""}
           ${errMsg ? `<div class="mcp-test-msg fail" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>✕ ${escHtml(errMsg)}</span><button data-ps-reconnect="1" class="btn-tiny">↻ Retry</button></div>` : ""}
           ${state.persystLoading && !list.length ? `<div class="diff-empty" style="padding:10px">Waking ScopeKeep memory bridge…</div>` : ""}
 
@@ -2479,7 +2592,7 @@
       renderPov();
       return;
     }
-    if (ev.target.id === "btn-ps-wire") {
+    if (ev.target.id === "btn-ps-wire" || ev.target.closest("[data-ps-wire]")) {
       const res = await apiAction(`/api/persyst/wire-mcp?session=${state.activeSessionId}`, { target: "both" }, "Failed to wire memory MCP");
       if (res.ok) {
         toast(`Wired Memory MCP → ${(res.written || []).join(", ")}`, "ok");
@@ -2671,6 +2784,42 @@
     }
   });
 
+  const povViewerEl = document.getElementById("pov-viewer");
+  povViewerEl.addEventListener("wheel", () => {
+    const ae = document.activeElement;
+    if (ae && povViewerEl.contains(ae) && ae.tagName === "INPUT" && ae.type === "number") {
+      ae.blur();
+    }
+    lastUserPovScrollAt = Date.now();
+    povScrollingUntil = Date.now() + 360;
+    if (povPendingBgRender) {
+      clearTimeout(povPendingBgTimer);
+      povPendingBgTimer = setTimeout(flushPendingPovRender, 380);
+    }
+  }, { passive: true });
+  povViewerEl.addEventListener("scroll", () => {
+    povScrollingUntil = Date.now() + 260;
+    if (povPendingBgRender) {
+      clearTimeout(povPendingBgTimer);
+      povPendingBgTimer = setTimeout(flushPendingPovRender, 280);
+    }
+  }, { passive: true });
+  povViewerEl.addEventListener("animationend", () => {
+    povViewerEl.classList.remove("pov-enter");
+  });
+  povViewerEl.addEventListener("focusout", () => {
+    if (povPendingBgRender) {
+      clearTimeout(povPendingBgTimer);
+      povPendingBgTimer = setTimeout(flushPendingPovRender, 100);
+    }
+  });
+  document.addEventListener("mousedown", (ev) => {
+    const ae = document.activeElement;
+    if (ae && povViewerEl.contains(ae) && !povViewerEl.contains(ev.target)) {
+      try { ae.blur(); } catch (_) {}
+    }
+  }, true);
+
   document.getElementById("pov-viewer").addEventListener("keydown", (ev) => {
     if (ev.key !== "Enter") return;
     if (ev.target.id === "ps-search-q") { ev.preventDefault(); document.getElementById("btn-ps-search")?.click(); }
@@ -2697,17 +2846,25 @@
       }
       state.fileCache = f;
       state.lastFileMtime = f.mtime || 0;
-      if (state.povMode === "code" || state.povMode === "diff") renderPov();
+      if (state.povMode === "code" || state.povMode === "diff") {
+        if (isLiveUpdate) scheduleBackgroundPovRender();
+        else renderPov();
+      }
       if (state.highlightLine) {
         const target = document.querySelector(`#pov-viewer [data-ln="${state.highlightLine}"]`);
-        if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
-      } else if (isLiveUpdate && state.followAI) {
+        if (target) scrollPovToElement(target);
+      } else if (isLiveUpdate && state.followAI && (Date.now() - lastUserPovScrollAt > 4000)) {
         const curEl = document.querySelector("#pov-viewer .ai-cursor-line");
-        if (curEl) curEl.scrollIntoView({ block: "center", behavior: "smooth" });
+        if (curEl) scrollPovToElement(curEl);
       } else if (!sameFile) {
         document.getElementById("pov-viewer").scrollTop = 0;
       }
-      if (state.treeData) document.getElementById("file-tree").innerHTML = renderTreeNodes(state.treeData.tree || [], 0);
+      if (state.treeData) {
+        const treeEl = document.getElementById("file-tree");
+        const st = treeEl.scrollTop;
+        treeEl.innerHTML = renderTreeNodes(state.treeData.tree || [], 0);
+        treeEl.scrollTop = st;
+      }
       drawCodeMap();
     } catch (_) {}
   }
@@ -3183,6 +3340,17 @@
         openFileInPov(clicked.path);
       }
       wakePhysics(0.4);
+    }
+    if (mapDragCanvas) {
+      mapDragCanvas = null;
+      mapCanvas.style.cursor = "grab";
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    if (mapDragNode) {
+      mapDragNode = null;
+      mapCanvas.style.cursor = "grab";
     }
     if (mapDragCanvas) {
       mapDragCanvas = null;
@@ -3774,6 +3942,15 @@
       if (wEx) ex.style.width = `${Math.max(150, Math.floor(wEx * scale))}px`;
       if (wRc) rc.style.width = `${Math.max(240, Math.floor(wRc * scale))}px`;
     }
+    const pv = document.getElementById("aipov-pane");
+    const colH = rc && !rc.classList.contains("hidden") ? rc.getBoundingClientRect().height : 0;
+    if (pv && pv.style.height && colH > 280) {
+      const curH = parseFloat(pv.style.height);
+      if (Number.isFinite(curH)) {
+        const clampedH = Math.max(130, Math.min(colH - 140, curH));
+        if (Math.abs(clampedH - curH) > 1) pv.style.height = `${Math.round(clampedH)}px`;
+      }
+    }
   }
 
   // Observe real container dimension changes for both terminal hosts & graph wrap
@@ -3932,10 +4109,11 @@
       if (msg.type === "agent_status") {
         const s = state.sessions.find((x) => x.id === msg.session_id);
         if (s && s.agents) {
+          const prevSt = s.agents[msg.agent];
           s.agents[msg.agent] = msg.status;
           renderSessions();
-          if (msg.session_id === state.activeSessionId && state.povMode === "code" && state.fileCache?.diff) {
-            renderPov();
+          if (prevSt !== msg.status && msg.session_id === state.activeSessionId && state.povMode === "code" && state.fileCache?.diff) {
+            scheduleBackgroundPovRender();
           }
         }
         return;

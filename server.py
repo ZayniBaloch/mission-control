@@ -36,7 +36,7 @@ from harness import (
     WorktreeManager,
     send_notification,
 )
-from persyst_bridge import PersystBridge, find_persyst_command
+from persyst_bridge import PersystBridge, canonical_workspace_id, find_persyst_command
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -3522,7 +3522,42 @@ def create_app(mc: MissionControlServer) -> web.Application:
         info = mc.mcp.list_all(proj)
         agy_ok = any(sv["name"] in ("scopekeep", "persyst") and sv["harness"] == "agy" and sv["enabled"] for sv in info["servers"])
         oc_ok = any(sv["name"] in ("scopekeep", "persyst") and sv["harness"] == "opencode" and sv["enabled"] for sv in info["servers"])
-        return {"agy": agy_ok, "opencode": oc_ok}
+        cur_root = canonical_workspace_id(proj)[0] if proj else ""
+        pinned_root = ""
+        pinned_sources: List[str] = []
+        for spec in mc.mcp._config_specs(proj):
+            if spec["id"] not in ("agy-global", "opencode-global"):
+                continue
+            data = _load_json_safe(spec["path"])
+            if not data:
+                continue
+            entries = mc.mcp._opencode_entries(data) if spec["schema"] == "opencode" else (data.get("mcpServers") or {})
+            if not isinstance(entries, dict):
+                continue
+            for name in ("scopekeep", "persyst"):
+                cfg = entries.get(name)
+                if not isinstance(cfg, dict) or cfg.get("disabled") is True or cfg.get("enabled") is False:
+                    continue
+                env_map = cfg.get("environment") if spec["schema"] == "opencode" else cfg.get("env")
+                if not isinstance(env_map, dict):
+                    continue
+                raw_pin = (
+                    env_map.get("SCOPEKEEP_WORKSPACE_ROOT")
+                    or env_map.get("PERSYST_WORKSPACE_ROOT")
+                    or env_map.get("PERSYST_PROJECT_ROOT")
+                    or ""
+                )
+                pin_canon = canonical_workspace_id(str(raw_pin))[0] if raw_pin else ""
+                if (pin_canon and cur_root and pin_canon != cur_root) or env_map.get("PERSYST_PROJECT"):
+                    if not pinned_root:
+                        pinned_root = pin_canon or str(env_map.get("PERSYST_PROJECT") or "")
+                    pinned_sources.append(spec["label"])
+        return {
+            "agy": agy_ok,
+            "opencode": oc_ok,
+            "pinned_root": pinned_root,
+            "pinned_sources": pinned_sources,
+        }
 
     async def api_persyst_overview(req):
         s = mc.get_session(req.query.get("session"))
