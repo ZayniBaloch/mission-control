@@ -126,6 +126,9 @@ if [[ "$SKIP_PERSYST" -eq 0 ]]; then
     if git clone --depth 1 "$PERSYST_REPO_URL" "$PERSYST_INSTALL_DIR"; then
       if (cd "$PERSYST_INSTALL_DIR" && npm install --no-audit --no-fund); then
         FOUND_PERSYST="$PERSYST_INSTALL_DIR/index.js"
+      elif (cd "$PERSYST_INSTALL_DIR" && npm install --no-audit --no-fund --ignore-scripts); then
+        echo "Note: Installed Persyst in portable JS/node:sqlite mode (native addons skipped for this platform)."
+        FOUND_PERSYST="$PERSYST_INSTALL_DIR/index.js"
       else
         echo "Warning: npm install failed for Persyst; you can retry inside $PERSYST_INSTALL_DIR." >&2
       fi

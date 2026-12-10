@@ -3,8 +3,13 @@
 
 import asyncio
 import os
+import platform
 import sys
 import threading
+
+# Prevent blank WebKitGTK frames on ARM Mali/Adreno/Panfrost GPUs unless explicitly overridden.
+if platform.machine().lower().startswith(("arm", "aarch")):
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
 import gi
 gi.require_version("Gtk", "4.0")
