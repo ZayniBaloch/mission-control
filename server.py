@@ -152,43 +152,127 @@ class SystemTelemetry:
             "swap_pct": round(100.0 * sused / max(1, st), 1) if st else 0.0,
         }
 
+    @staticmethod
+    def _normalize_temp_c(raw_val: int) -> Optional[float]:
+        # Standard Linux reports millidegrees C (e.g. 45000); some ARM/Android
+        # sensors report decidegrees C (450) or whole degrees C (45).
+        if raw_val > 1000:
+            val = raw_val / 1000.0
+        elif raw_val > 150:
+            val = raw_val / 10.0
+        else:
+            val = float(raw_val)
+        return round(val, 1) if 5.0 < val < 125.0 else None
+
     def _read_temp(self) -> Optional[float]:
-        # Prefer x86_pkg_temp or coretemp
-        best = None
-        try:
-            for tz in Path("/sys/class/thermal").glob("thermal_zone*"):
-                tname = (tz / "type").read_text().strip().lower()
-                tval = int((tz / "temp").read_text().strip()) / 1000.0
-                if "pkg" in tname or "x86" in tname or "cpu" in tname:
-                    return round(tval, 1)
-                if best is None and 10 < tval < 115:
-                    best = round(tval, 1)
-        except Exception:
-            pass
-        return best
+        # Prefer CPU/SoC thermal zones (x86_pkg_temp, coretemp, ARM cpu/soc/tsens/big/little)
+        # and skip unreadable/permission-denied zones instead of aborting the scan.
+        preferred = None
+        fallback = None
+        thermal_dir = Path("/sys/class/thermal")
+        if thermal_dir.is_dir():
+            try:
+                zones = sorted(thermal_dir.glob("thermal_zone*"))
+            except OSError:
+                zones = []
+            for tz in zones:
+                try:
+                    tname = (tz / "type").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    raw = int((tz / "temp").read_text(encoding="utf-8", errors="ignore").strip())
+                except Exception:
+                    continue
+                tval = self._normalize_temp_c(raw)
+                if tval is None:
+                    continue
+                if any(k in tname for k in ("pkg", "x86", "cpu", "core", "soc", "tsens", "ap", "cluster", "big", "little", "kryo")):
+                    preferred = tval if preferred is None else max(preferred, tval)
+                elif fallback is None:
+                    fallback = tval
+        if preferred is not None:
+            return preferred
+
+        # Fallback: /sys/class/hwmon/hwmon*/temp*_input (common on ARM SBCs & Linux laptops)
+        hwmon_dir = Path("/sys/class/hwmon")
+        if hwmon_dir.is_dir():
+            try:
+                mons = sorted(hwmon_dir.glob("hwmon*"))
+            except OSError:
+                mons = []
+            for hm in mons:
+                try:
+                    hname = (hm / "name").read_text(encoding="utf-8", errors="ignore").strip().lower() if (hm / "name").is_file() else ""
+                    inputs = sorted(hm.glob("temp*_input"))
+                except OSError:
+                    continue
+                for tin in inputs:
+                    try:
+                        raw = int(tin.read_text(encoding="utf-8", errors="ignore").strip())
+                    except Exception:
+                        continue
+                    tval = self._normalize_temp_c(raw)
+                    if tval is None:
+                        continue
+                    if any(k in hname for k in ("coretemp", "k10temp", "zenpower", "cpu", "soc", "thermal", "gpu")):
+                        return tval
+                    if fallback is None:
+                        fallback = tval
+        return fallback
 
     def _read_battery(self) -> Optional[dict]:
+        ps_dir = Path("/sys/class/power_supply")
+        if not ps_dir.is_dir():
+            return None
         try:
-            for bat in sorted(Path("/sys/class/power_supply").glob("BAT*")):
-                cap = int((bat / "capacity").read_text().strip())
-                status = (bat / "status").read_text().strip()
+            entries = sorted(ps_dir.iterdir())
+        except OSError:
+            return None
+
+        best_primary = None
+        best_other = None
+        for bat in entries:
+            try:
+                name = bat.name.lower()
+                if not (bat / "capacity").is_file():
+                    continue
+                ptype_f = bat / "type"
+                if ptype_f.is_file():
+                    ptype = ptype_f.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    if ptype and ptype != "battery":
+                        continue
+                # Skip peripheral batteries (Bluetooth mice/keyboards/styluses) if a main battery exists
+                is_peripheral = name.startswith(("hid", "hidpp", "wacom", "ps-controller", "sony_controller"))
+                cap = int((bat / "capacity").read_text(encoding="utf-8", errors="ignore").strip())
+                status_f = bat / "status"
+                status = status_f.read_text(encoding="utf-8", errors="ignore").strip() if status_f.is_file() else "Unknown"
                 watts = None
                 pnow = bat / "power_now"
-                if pnow.exists():
-                    watts = round(int(pnow.read_text().strip()) / 1_000_000.0, 1)
+                if pnow.is_file():
+                    watts = round(abs(int(pnow.read_text(encoding="utf-8", errors="ignore").strip())) / 1_000_000.0, 1)
                 else:
                     cnow = bat / "current_now"
                     vnow = bat / "voltage_now"
-                    if cnow.exists() and vnow.exists():
-                        watts = round((int(cnow.read_text().strip()) * int(vnow.read_text().strip())) / 1e12, 1)
-                return {"pct": cap, "status": status, "watts": watts}
-        except Exception:
-            pass
-        return None
+                    if cnow.is_file() and vnow.is_file():
+                        cur = abs(int(cnow.read_text(encoding="utf-8", errors="ignore").strip()))
+                        volt = abs(int(vnow.read_text(encoding="utf-8", errors="ignore").strip()))
+                        # Standard sysfs is uA * uV / 1e12; some Android/ARM drivers report mA or mV
+                        w = (cur * volt) / 1e12
+                        if 0 < w < 0.05 and cur > 0 and volt > 0:
+                            w = (cur * volt) / 1e9
+                        if 0 <= w <= 250:
+                            watts = round(w, 1)
+                rec = {"pct": max(0, min(100, cap)), "status": status, "watts": watts}
+                if not is_peripheral and (name.startswith("bat") or name in ("battery", "bms", "macsmc-battery") or "battery" in name):
+                    best_primary = rec
+                    break
+                if not is_peripheral and best_other is None:
+                    best_other = rec
+            except Exception:
+                continue
+        return best_primary or best_other
 
-    def _read_net(self) -> Tuple[float, float]:
-        now = time.time()
+    def _read_net_counters(self) -> Optional[Tuple[int, int]]:
         rx = tx = 0
+        found = False
         try:
             for l in open("/proc/net/dev").read().splitlines()[2:]:
                 if ":" not in l:
@@ -198,10 +282,42 @@ class SystemTelemetry:
                 if iface == "lo":
                     continue
                 vals = rest.split()
-                rx += int(vals[0])
-                tx += int(vals[8])
+                if len(vals) >= 9:
+                    rx += int(vals[0])
+                    tx += int(vals[8])
+                    found = True
         except OSError:
+            found = False
+
+        if found:
+            return rx, tx
+
+        # Fallback for ARM/Android/SELinux kernels where /proc/net/dev is restricted
+        net_dir = Path("/sys/class/net")
+        if net_dir.is_dir():
+            try:
+                for iface_dir in net_dir.iterdir():
+                    if iface_dir.name == "lo":
+                        continue
+                    try:
+                        rx_f = iface_dir / "statistics" / "rx_bytes"
+                        tx_f = iface_dir / "statistics" / "tx_bytes"
+                        if rx_f.is_file() and tx_f.is_file():
+                            rx += int(rx_f.read_text(encoding="utf-8", errors="ignore").strip())
+                            tx += int(tx_f.read_text(encoding="utf-8", errors="ignore").strip())
+                            found = True
+                    except Exception:
+                        continue
+            except OSError:
+                pass
+        return (rx, tx) if found else None
+
+    def _read_net(self) -> Tuple[float, float]:
+        now = time.time()
+        counters = self._read_net_counters()
+        if counters is None:
             return 0.0, 0.0
+        rx, tx = counters
 
         if self._prev_net is None:
             self._prev_net = (rx, tx)

@@ -451,6 +451,14 @@ class PtyResizeTests(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_arm_mobile_telemetry_normalization(self):
+        from server import SystemTelemetry
+
+        self.assertEqual(SystemTelemetry._normalize_temp_c(42500), 42.5)
+        self.assertEqual(SystemTelemetry._normalize_temp_c(385), 38.5)
+        self.assertEqual(SystemTelemetry._normalize_temp_c(44), 44.0)
+        self.assertIsNone(SystemTelemetry._normalize_temp_c(-1000))
+
 
 if __name__ == "__main__":
     unittest.main()
