@@ -150,7 +150,7 @@
       <!-- PANE 2: CENTER TERMINAL -->
       <main id="terminal-pane" class="pane terminal-pane">
         <div class="pane-header term-header">
-          <div class="agent-tabs">
+          <div id="agent-tabs" class="agent-tabs">
             <button class="agent-tab active" data-agent="agy" title="Alt+1">
               <span class="dot" id="dot-agy"></span>
               <svg class="agent-ico agy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13 13.5H10.4L8 7.8 5.6 13.5H3L8 2.2Z"/><path d="M5.2 10.6h5.6" stroke-opacity="0.7"/></svg>
@@ -166,10 +166,12 @@
               <svg class="agent-ico shell" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5 7 8 3.5 11"/><line x1="8.5" y1="11" x2="12.5" y2="11"/></svg>
               <span>Shell</span>
             </button>
+            <span id="custom-agent-tabs" class="custom-agent-tabs"></span>
+            <button id="btn-add-agent" class="agent-tab-add" title="Add CLI agent (Codex, Claude Code, Gemini CLI, custom)">+</button>
           </div>
           <div class="term-controls">
             <span id="active-branch-pill" class="branch-chip"></span>
-            <button id="btn-redraw-agent" class="btn-mini hidden" title="Repaint the OpenCode view (recovers a blank chat)">⟳ Redraw</button>
+            <button id="btn-redraw-agent" class="btn-mini hidden" title="Repaint the active TUI terminal">⟳ Redraw</button>
             <button id="btn-restart-agent" class="btn-mini" title="Restart active terminal">↻ Restart</button>
           </div>
         </div>
@@ -182,12 +184,12 @@
             <div class="slot-label" id="slot-primary-label">⚡ ANTIGRAVITY (agy)</div>
             <div class="term-pad" id="term-pad-primary">
               <div id="xterm-agy" class="xterm-host"></div>
-              <div id="xterm-opencode" class="xterm-host hidden"></div>
-              <div id="xterm-shell" class="xterm-host hidden"></div>
+              <div id="xterm-opencode" class="xterm-host term-inactive"></div>
+              <div id="xterm-shell" class="xterm-host term-inactive"></div>
             </div>
           </div>
           <div id="slot-secondary" class="term-slot hidden">
-            <div class="slot-label">◆ OPENCODE</div>
+            <div class="slot-label" id="slot-secondary-label">◆ OPENCODE</div>
             <div class="term-pad" id="term-pad-secondary"></div>
           </div>
         </div>
@@ -340,11 +342,29 @@
         <button id="modal-close" class="btn-mini">✕</button>
       </div>
       <div class="modal-input-row">
-        <input id="modal-path-input" type="text" placeholder="/home/zayn/my-project" spellcheck="false" />
+        <input id="modal-path-input" type="text" placeholder="~/Projects/my-project" spellcheck="false" />
         <button id="modal-open-btn" class="btn-gold">Open</button>
       </div>
       <div class="modal-hint">Quick pick from your workspace folders:</div>
       <div id="modal-dir-list" class="modal-dir-list"></div>
+    </div>
+  </div>
+
+  <!-- ── ADD CLI AGENT MODAL (Codex, Claude, Gemini, Custom) ───────────── -->
+  <div id="agent-modal-overlay" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>✦ Add AI Agent Terminal</span>
+        <button id="agent-modal-close" class="btn-mini">✕</button>
+      </div>
+      <div class="modal-hint">One-click CLI presets (runs in workspace with Persyst env auto-wired):</div>
+      <div id="agent-preset-list" class="agent-preset-list"></div>
+      <div class="modal-hint" style="margin-top:8px">Or add any custom CLI command:</div>
+      <div class="modal-input-row">
+        <input id="agent-in-label" type="text" placeholder="Label (e.g. Codex)" style="width:36%;flex:none" spellcheck="false" />
+        <input id="agent-in-cmd" type="text" placeholder="Command (e.g. codex --full-auto)" spellcheck="false" />
+        <button id="agent-add-btn" class="btn-gold">Add</button>
+      </div>
     </div>
   </div>
 

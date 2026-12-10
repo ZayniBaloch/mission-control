@@ -30,9 +30,12 @@ def find_persyst_command() -> Optional[Tuple[str, List[str], str]]:
     if env_home:
         candidates.append(Path(env_home) / "index.js")
     home = Path.home()
+    repo_dir = Path(__file__).resolve().parent
     candidates.extend([
         home / "persyst" / "index.js",
         home / "Projects" / "persyst" / "index.js",
+        home / ".local" / "share" / "scopekeep" / "index.js",
+        repo_dir / ".persyst" / "index.js",
         home / "scopekeep" / "index.js",
         home / "Projects" / "scopekeep" / "index.js",
     ])
@@ -155,6 +158,7 @@ class PersystBridge:
         env = os.environ.copy()
         env["SCOPEKEEP_WORKSPACE_ROOT"] = self.workspace_root
         env["PERSYST_WORKSPACE_ROOT"] = self.workspace_root
+        env["SCOPEKEEP_TOOLSET"] = "full"
         env["NODE_NO_WARNINGS"] = "1"
         self._stderr_tail = []
 

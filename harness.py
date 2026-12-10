@@ -21,6 +21,16 @@ DEFAULT_MACROS = [
     {"id": "commit-msg", "label": "Commit Msg", "prompt": "Check git status and suggest a clean commit message."},
 ]
 
+BUILTIN_AGENT_IDS = ("agy", "opencode", "shell")
+
+AGENT_PRESETS = [
+    {"id": "codex", "label": "Codex", "command": "codex", "color": "#4ade80", "hint": "OpenAI Codex CLI (npm i -g @openai/codex)"},
+    {"id": "claude", "label": "Claude Code", "command": "claude", "color": "#f59e0b", "hint": "Anthropic Claude Code CLI (npm i -g @anthropic-ai/claude-code)"},
+    {"id": "gemini", "label": "Gemini CLI", "command": "gemini", "color": "#56d4ff", "hint": "Google Gemini CLI (npm i -g @google/gemini-cli)"},
+    {"id": "aider", "label": "Aider", "command": "aider", "color": "#f472b6", "hint": "Aider AI pair programmer (pipx install aider-chat)"},
+    {"id": "qwen", "label": "Qwen Code", "command": "qwen", "color": "#a78bfa", "hint": "Qwen Code CLI (npm i -g @qwen-code/qwen-code)"},
+]
+
 
 def _run_cmd(cmd: List[str], cwd: Optional[str] = None, timeout: float = 10.0) -> Tuple[int, str, str]:
     try:
@@ -63,6 +73,7 @@ class StateStore:
             "active_path": "",
             "notifications_enabled": True,
             "macros": list(DEFAULT_MACROS),
+            "custom_agents": [],
             "ui_state": {},
         }
         if not self.path.is_file():
@@ -77,6 +88,8 @@ class StateStore:
                 merged["macros"] = list(DEFAULT_MACROS)
             if not isinstance(merged.get("sessions"), list):
                 merged["sessions"] = []
+            if not isinstance(merged.get("custom_agents"), list):
+                merged["custom_agents"] = []
             if not isinstance(merged.get("ui_state"), dict):
                 merged["ui_state"] = {}
             return merged
@@ -130,6 +143,62 @@ class StateStore:
         if len(nxt) == len(macros):
             return False
         self.data["macros"] = nxt if nxt else list(DEFAULT_MACROS)
+        self.save()
+        return True
+
+    def get_agents(self) -> List[dict]:
+        out: List[dict] = []
+        seen = set(BUILTIN_AGENT_IDS)
+        for item in self.data.get("custom_agents", []):
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("id") or "").strip().lower()
+            cmd = str(item.get("command") or "").strip()
+            lbl = str(item.get("label") or aid).strip()[:28]
+            col = str(item.get("color") or "#4ade80").strip()
+            if not aid or not cmd or aid in seen or not re.match(r"^[a-z0-9][a-z0-9_-]{0,23}$", aid):
+                continue
+            seen.add(aid)
+            out.append({"id": aid, "label": lbl or aid, "command": cmd, "color": col})
+        return out
+
+    def add_agent(self, label: str, command: str, agent_id: Optional[str] = None, color: Optional[str] = None) -> dict:
+        clean_lbl = str(label or "").strip()[:28]
+        clean_cmd = str(command or "").strip()[:180]
+        if not clean_lbl or not clean_cmd:
+            raise ValueError("Agent label and command are required")
+        if "\n" in clean_cmd or "\r" in clean_cmd:
+            raise ValueError("Agent command must be a single line")
+        raw_id = str(agent_id or clean_lbl).strip().lower()
+        aid = re.sub(r"[^a-z0-9_-]+", "-", raw_id).strip("-_")[:24]
+        if not aid or not aid[0].isalnum():
+            aid = f"agent-{int(time.time()) % 10000}"
+        if aid in BUILTIN_AGENT_IDS:
+            raise ValueError(f"'{aid}' is a built-in agent")
+        agents = self.get_agents()
+        existing = {a["id"] for a in agents}
+        if aid in existing:
+            raise ValueError(f"Agent '{aid}' already exists")
+        if len(agents) >= 8:
+            raise ValueError("Maximum 8 custom agents supported")
+        clean_col = str(color or "#4ade80").strip()
+        if not re.match(r"^#[0-9a-fA-F]{3,8}$", clean_col):
+            clean_col = "#4ade80"
+        rec = {"id": aid, "label": clean_lbl, "command": clean_cmd, "color": clean_col}
+        agents.append(rec)
+        self.data["custom_agents"] = agents
+        self.save()
+        return rec
+
+    def delete_agent(self, agent_id: str) -> bool:
+        aid = str(agent_id or "").strip().lower()
+        if aid in BUILTIN_AGENT_IDS:
+            return False
+        agents = self.get_agents()
+        nxt = [a for a in agents if a["id"] != aid]
+        if len(nxt) == len(agents):
+            return False
+        self.data["custom_agents"] = nxt
         self.save()
         return True
 

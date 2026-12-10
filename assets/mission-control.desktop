@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Mission Control
-Comment=AI Agent Cockpit for Antigravity and OpenCode
-Exec=python3 /home/zayn/Projects/mission-control/app.py %f
+Comment=Native Linux AI Agent Cockpit (Antigravity, OpenCode, Codex, Claude, Shell)
+Exec=@PYTHON_BIN@ @REPO_DIR@/app.py %f
 Icon=dev.zayn.MissionControl
 Terminal=false
 Categories=Development;System;

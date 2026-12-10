@@ -5,3 +5,6 @@ __pycache__/
 *.log
 *.mc.bak
 *.mc.tmp
+.venv/
+.agents/
+.persyst/

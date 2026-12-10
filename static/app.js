@@ -38,6 +38,7 @@
     mcpData: null,
     harnessData: null,
     persystData: null,
+    persystRoi: null,
     persystLoading: false,
     persystError: "",
     persystSort: "recent",
@@ -49,6 +50,8 @@
     fileMemHistory: null,
     uiState: {},
     uiStateLoaded: false,
+    customAgents: [],
+    agentPresets: [],
     macros: [],
     notificationsEnabled: true,
     notifications: [],
@@ -344,7 +347,7 @@
       rc.classList.toggle("hidden", cfg.rcHidden);
       document.getElementById("btn-toggle-right")?.classList.toggle("active", !cfg.rcHidden);
     }
-    if (["agy", "opencode", "shell"].includes(cfg.activeAgent)) state.activeAgent = cfg.activeAgent;
+    if (typeof cfg.activeAgent === "string" && cfg.activeAgent) state.activeAgent = cfg.activeAgent;
     if (typeof cfg.splitMode === "boolean") {
       state.splitMode = cfg.splitMode;
       document.getElementById("btn-toggle-split")?.classList.toggle("active", cfg.splitMode);
@@ -558,12 +561,19 @@
 
   // ── XTERM PTY SLOTS ────────────────────────────────────────────────────
   class TermSlot {
-    constructor(hostEl) {
+    constructor(hostEl, defaultAgent = null) {
       this.hostEl = hostEl;
       this.term = new window.Terminal({
         fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace',
-        fontSize: 13, lineHeight: 1.18, cursorBlink: true, cursorStyle: "bar",
-        scrollback: 2500, theme: XTERM_THEME,
+        fontSize: 13,
+        lineHeight: defaultAgent === "opencode" ? 1.02 : 1.12,
+        cursorBlink: true,
+        cursorStyle: "bar",
+        scrollback: 2500,
+        customGlyphs: true,
+        rescaleOverlappingGlyphs: true,
+        scrollOnUserInput: true,
+        theme: XTERM_THEME,
       });
       this.fitAddon = new window.FitAddon.FitAddon();
       this.term.loadAddon(this.fitAddon);
@@ -575,7 +585,7 @@
       this.term.open(hostEl);
       this.ws = null;
       this.key = null;
-      this.agent = null;
+      this.agent = defaultAgent;
       this.lastCols = 0;
       this.lastRows = 0;
       this.wheelAccum = 0;
@@ -584,16 +594,19 @@
         if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(data);
       });
 
-      // OpenCode runs in the alternate screen, where xterm.js cannot use its
-      // own scrollback and instead turns the wheel into Up/Down (prompt
-      // history). Forward wheel gestures as PageUp/PageDown so OpenCode's
-      // transcript scrolls — this also remounts rows hidden by its resize
-      // culling, which is what makes the chat look blank and "unscrollable".
+      // When OpenCode enables SGR mouse tracking (?1000h/?1006h), let xterm.js
+      // forward genuine coordinate-aware mouse wheel events directly so smooth
+      // scrolling works in chat, sidebars, and modals. Only fall back to
+      // PageUp/PageDown if mouse tracking is inactive in the alternate screen.
       this.term.attachCustomWheelEventHandler((ev) => {
         if (this.agent !== "opencode") return true;
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return true;
         if (this.term.buffer.active.type !== "alternate") return true;
+        if (this.term.modes && this.term.modes.mouseTrackingMode !== "none") return true;
         if (!ev.deltaY) return true;
+        if ((ev.deltaY < 0 && this.wheelAccum > 0) || (ev.deltaY > 0 && this.wheelAccum < 0)) {
+          this.wheelAccum = 0;
+        }
         this.wheelAccum += ev.deltaY;
         const dir = this.wheelAccum < 0 ? -1 : 1;
         const pages = Math.floor(Math.abs(this.wheelAccum) / 60);
@@ -624,7 +637,7 @@
         if (ev.type === "keydown" && ((ev.ctrlKey && (ev.code === "KeyK" || ev.code === "KeyP")) || (ev.ctrlKey && ev.shiftKey && ev.code === "KeyF"))) {
           return false;
         }
-        if (ev.type === "keydown" && ev.altKey && ["Digit1","Digit2","Digit3","KeyS"].includes(ev.code)) {
+        if (ev.type === "keydown" && ev.altKey && (/^Digit[1-9]$/.test(ev.code) || ev.code === "KeyS")) {
           return false;
         }
         return true;
@@ -644,24 +657,41 @@
       this.lastCols = 0;
       this.lastRows = 0;
       this.term.reset();
+      if (this.hostEl.offsetWidth >= 40 && this.hostEl.offsetHeight >= 40) {
+        try { this.fitAddon.fit(); } catch (_) {}
+      }
+      const initCols = this.term.cols || 100;
+      const initRows = this.term.rows || 30;
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      const tq = MC_TOKEN ? `?token=${encodeURIComponent(MC_TOKEN)}` : "";
-      const ws = new WebSocket(`${proto}://${location.host}/ws/pty/${sessionId}/${agent}${tq}`);
+      const qs = new URLSearchParams();
+      if (MC_TOKEN) qs.set("token", MC_TOKEN);
+      qs.set("cols", String(initCols));
+      qs.set("rows", String(initRows));
+      const ws = new WebSocket(`${proto}://${location.host}/ws/pty/${sessionId}/${agent}?${qs.toString()}`);
       this.ws = ws;
-      ws.onopen = () => { this.fit(); };
+      ws.onopen = () => {
+        this.lastCols = initCols;
+        this.lastRows = initRows;
+        this.fit();
+      };
       ws.onmessage = (ev) => { if (typeof ev.data === "string") this.term.write(ev.data); };
       ws.onclose = () => { if (this.ws === ws) this.ws = null; };
     }
 
     restart() {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (!this.hostEl.classList.contains("term-inactive") && this.hostEl.offsetWidth >= 40 && this.hostEl.offsetHeight >= 40) {
+          try { this.fitAddon.fit(); } catch (_) {}
+        }
+        const cols = this.term.cols || 100;
+        const rows = this.term.rows || 30;
         this.term.reset();
-        this.lastCols = 0;
-        this.lastRows = 0;
-        this.ws.send("\x00" + JSON.stringify({ type: "restart" }));
-        setTimeout(() => this.sendResize(true), 150);
-      } else if (this.key) {
-        const [sid, ag] = this.key.split(":");
+        this.lastCols = cols;
+        this.lastRows = rows;
+        this.ws.send("\x00" + JSON.stringify({ type: "restart", cols, rows }));
+        setTimeout(() => this.fit(), 180);
+      } else if (this.key || (state.activeSessionId && this.agent)) {
+        const [sid, ag] = this.key ? this.key.split(":") : [state.activeSessionId, this.agent];
         this.key = null;
         this.connect(sid, ag);
       }
@@ -670,6 +700,7 @@
     redraw() {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       this.fit();
+      try { this.term.refresh(0, this.term.rows - 1); } catch (_) {}
       this.ws.send("\x00" + JSON.stringify({ type: "redraw" }));
     }
 
@@ -679,6 +710,7 @@
     }
 
     fit() {
+      if (this.hostEl.classList.contains("term-inactive") || this.hostEl.classList.contains("hidden")) return;
       if (this.hostEl.offsetWidth < 40 || this.hostEl.offsetHeight < 40) return;
       try { this.fitAddon.fit(); this.sendResize(); } catch (_) {}
     }
@@ -703,13 +735,6 @@
     shell: document.getElementById("xterm-shell"),
   };
   const TERM_SLOTS = {};
-  function getTermSlot(agent) {
-    if (!TERM_SLOTS[agent] && TERM_HOSTS[agent]) {
-      TERM_SLOTS[agent] = new TermSlot(TERM_HOSTS[agent]);
-      if (typeof uiFontSize === "number") TERM_SLOTS[agent].term.options.fontSize = uiFontSize;
-    }
-    return TERM_SLOTS[agent];
-  }
   const termPadPrimary = document.getElementById("term-pad-primary");
   const termPadSecondary = document.getElementById("term-pad-secondary");
   const AGENT_LABELS = {
@@ -718,8 +743,36 @@
     shell: "SHELL",
   };
 
+  function allAgentIds() {
+    return ["agy", "opencode", "shell", ...state.customAgents.map((a) => a.id)];
+  }
+
+  function ensureTermHost(agent) {
+    if (!TERM_HOSTS[agent] && termPadPrimary) {
+      const div = document.createElement("div");
+      div.id = `xterm-${agent}`;
+      div.className = "xterm-host term-inactive";
+      termPadPrimary.appendChild(div);
+      TERM_HOSTS[agent] = div;
+    }
+    return TERM_HOSTS[agent];
+  }
+
+  function getTermSlot(agent) {
+    const hostEl = ensureTermHost(agent);
+    if (!TERM_SLOTS[agent] && hostEl) {
+      TERM_SLOTS[agent] = new TermSlot(hostEl, agent);
+      if (typeof uiFontSize === "number") TERM_SLOTS[agent].term.options.fontSize = uiFontSize;
+    }
+    return TERM_SLOTS[agent];
+  }
+
   function visibleAgents() {
-    return state.splitMode ? ["agy", "opencode"] : [state.activeAgent];
+    if (!state.splitMode) return [state.activeAgent];
+    const left = (state.activeAgent && state.activeAgent !== "opencode" && state.activeAgent !== "shell")
+      ? state.activeAgent
+      : "agy";
+    return [left, "opencode"];
   }
 
   function fitVisibleTerminals() {
@@ -735,52 +788,166 @@
 
   function syncRedrawButton() {
     const btn = document.getElementById("btn-redraw-agent");
-    if (btn) btn.classList.toggle("hidden", !visibleAgents().includes("opencode"));
+    if (!btn) return;
+    const vis = visibleAgents();
+    const hasTui = vis.some((a) => a !== "shell");
+    btn.classList.toggle("hidden", !hasTui);
+  }
+
+  function renderAgentTabs() {
+    const wrap = document.getElementById("custom-agent-tabs");
+    if (!wrap) return;
+    wrap.innerHTML = state.customAgents.map((a, idx) => {
+      const kbd = idx + 4 <= 9 ? `Alt+${idx + 4}` : "";
+      const col = escHtml(a.color || "#4ade80");
+      return `
+        <button class="agent-tab" data-agent="${escHtml(a.id)}" title="${escHtml(a.command)}${kbd ? " (" + kbd + ")" : ""}">
+          <span class="dot" id="dot-${escHtml(a.id)}"></span>
+          <svg class="agent-ico" style="color:${col}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="8 2 14 5.5 14 10.5 8 14 2 10.5 2 5.5 8 2"/><circle cx="8" cy="8" r="1.7"/></svg>
+          <span>${escHtml(a.label)}</span>
+          <span class="agent-tab-rm" data-rm-agent="${escHtml(a.id)}" title="Remove ${escHtml(a.label)}">✕</span>
+        </button>`;
+    }).join("");
+    for (const a of state.customAgents) {
+      AGENT_LABELS[a.id] = `${a.label.toUpperCase()} (${a.command})`;
+      ensureTermHost(a.id);
+    }
+    if (!allAgentIds().includes(state.activeAgent)) {
+      state.activeAgent = "agy";
+    }
+    document.querySelectorAll(".agent-tab").forEach((b) =>
+      b.classList.toggle("active", !state.splitMode && b.dataset.agent === state.activeAgent)
+    );
+  }
+
+  async function refreshAgents() {
+    try {
+      const data = await apiGet("/api/agents");
+      state.customAgents = data.custom || [];
+      state.agentPresets = data.presets || [];
+      renderAgentTabs();
+      if (!document.getElementById("agent-modal-overlay")?.classList.contains("hidden")) {
+        renderAgentModal();
+      }
+      if (state.povMode === "harness") renderPov();
+    } catch (_) {}
+  }
+
+  function renderAgentModal() {
+    const list = document.getElementById("agent-preset-list");
+    if (!list) return;
+    list.innerHTML = (state.agentPresets || []).map((p) => `
+      <div class="agent-preset-row">
+        <div class="agent-preset-info">
+          <div class="agent-preset-title">
+            <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${escHtml(p.color || "#4ade80")}"></span>
+            <span>${escHtml(p.label)}</span>
+            <span class="agent-preset-badge ${p.installed ? "ok" : "miss"}">${p.installed ? "installed" : "not on PATH"}</span>
+          </div>
+          <div class="agent-preset-cmd">${escHtml(p.hint || p.command)}</div>
+        </div>
+        ${p.added
+          ? `<button class="btn-tiny" data-switch-preset="${escHtml(p.id)}" style="color:var(--gold)">Open</button>`
+          : `<button class="btn-gold" style="flex:none;padding:0 10px;height:23px;font-size:10.5px" data-add-preset="${escHtml(p.id)}">+ Add</button>`}
+      </div>`).join("");
+  }
+
+  async function openAgentModal() {
+    await refreshAgents();
+    renderAgentModal();
+    document.getElementById("agent-in-label").value = "";
+    document.getElementById("agent-in-cmd").value = "";
+    document.getElementById("agent-modal-overlay").classList.remove("hidden");
+    document.getElementById("agent-in-label").focus();
+  }
+
+  async function addCustomAgent(payload) {
+    const res = await apiAction("/api/agents", payload, "Could not add agent");
+    if (res.ok && res.agent) {
+      state.customAgents = res.custom || state.customAgents;
+      state.agentPresets = res.presets || state.agentPresets;
+      renderAgentTabs();
+      document.getElementById("agent-modal-overlay")?.classList.add("hidden");
+      switchAgent(res.agent.id);
+      toast(`Added ${res.agent.label} (${res.agent.command})`, "ok");
+      if (state.povMode === "harness") renderPov();
+    }
+  }
+
+  async function removeCustomAgent(agentId) {
+    const res = await apiDelete(`/api/agents/${encodeURIComponent(agentId)}`);
+    if (res.ok) {
+      if (TERM_SLOTS[agentId]) {
+        TERM_SLOTS[agentId].disconnect();
+        try { TERM_SLOTS[agentId].term.dispose(); } catch (_) {}
+        delete TERM_SLOTS[agentId];
+      }
+      if (TERM_HOSTS[agentId]) {
+        TERM_HOSTS[agentId].remove();
+        delete TERM_HOSTS[agentId];
+      }
+      delete AGENT_LABELS[agentId];
+      state.customAgents = res.custom || [];
+      state.agentPresets = res.presets || [];
+      if (state.activeAgent === agentId) state.activeAgent = "agy";
+      renderAgentTabs();
+      syncTerminals();
+      saveLayout();
+      if (state.povMode === "harness") renderPov();
+      toast(`Removed agent ${agentId}`, "ok");
+    }
   }
 
   function syncTerminals() {
     if (!state.activeSessionId) return;
+    if (!allAgentIds().includes(state.activeAgent)) state.activeAgent = "agy";
     const grid = document.getElementById("term-grid");
     const slot2 = document.getElementById("slot-secondary");
     const lbl1 = document.getElementById("slot-primary-label");
+    const lbl2 = document.getElementById("slot-secondary-label");
     const active = visibleAgents();
     document.querySelectorAll(".agent-tab").forEach((b) =>
       b.classList.toggle("active", !state.splitMode && b.dataset.agent === state.activeAgent)
     );
 
     if (state.splitMode) {
+      const [leftAg, rightAg] = active;
       grid.classList.remove("single");
       grid.classList.add("split");
       slot2.classList.remove("hidden");
-      lbl1.textContent = AGENT_LABELS.agy;
-      if (TERM_HOSTS.opencode && TERM_HOSTS.opencode.parentElement !== termPadSecondary) {
-        termPadSecondary.appendChild(TERM_HOSTS.opencode);
+      lbl1.textContent = AGENT_LABELS[leftAg] || leftAg.toUpperCase();
+      if (lbl2) lbl2.textContent = AGENT_LABELS[rightAg] || rightAg.toUpperCase();
+      const rightHost = ensureTermHost(rightAg);
+      if (rightHost && rightHost.parentElement !== termPadSecondary) {
+        termPadSecondary.appendChild(rightHost);
       }
     } else {
       grid.classList.add("single");
       grid.classList.remove("split");
       slot2.classList.add("hidden");
-      lbl1.textContent = AGENT_LABELS[state.activeAgent] || AGENT_LABELS.agy;
+      lbl1.textContent = AGENT_LABELS[state.activeAgent] || state.activeAgent.toUpperCase();
       if (TERM_HOSTS.opencode && TERM_HOSTS.opencode.parentElement !== termPadPrimary) {
         termPadPrimary.appendChild(TERM_HOSTS.opencode);
       }
     }
     for (const [agent, hostEl] of Object.entries(TERM_HOSTS)) {
-      if (hostEl) hostEl.classList.toggle("hidden", !active.includes(agent));
+      if (!hostEl) continue;
+      hostEl.classList.remove("hidden");
+      hostEl.classList.toggle("term-inactive", !active.includes(agent));
     }
     for (const agent of active) {
       const slot = getTermSlot(agent);
       if (slot) slot.connect(state.activeSessionId, agent);
     }
     syncRedrawButton();
-    requestAnimationFrame(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
       for (const agent of active) {
         const slot = TERM_SLOTS[agent];
         if (!slot) continue;
         slot.fit();
         try { slot.term.refresh(0, slot.term.rows - 1); } catch (_) {}
       }
-    });
+    }));
   }
 
   function switchAgent(agent) {
@@ -915,7 +1082,7 @@
     const cur = state.sessions.find((x) => x.id === state.activeSessionId);
     if (cur) {
       if (cur.statuses) state.gitStatuses = cur.statuses;
-      for (const ag of ["agy", "opencode", "shell"]) {
+      for (const ag of allAgentIds()) {
         const dot = document.getElementById(`dot-${ag}`);
         if (dot) dot.className = `dot ${cur.agents?.[ag] || ""}`;
       }
@@ -947,6 +1114,7 @@
     state.persystSearchResults = null;
     state.persystContextPack = null;
     state.persystConsolidation = null;
+    state.persystRoi = null;
     state.persystError = "";
     state.architecturesData = null;
     state.commitPreview = null;
@@ -1328,6 +1496,7 @@
     } else if (mode === "tokens") {
       if (state.tokensData) renderPov();
       refreshTokens();
+      refreshPersystRoi();
     } else if (mode === "mcp") {
       if (state.mcpData) renderPov();
       refreshMcp();
@@ -1363,6 +1532,7 @@
         `/api/persyst/overview?session=${state.activeSessionId}&sort=${state.persystSort}&eager=${eager ? 1 : 0}`
       );
       state.persystData = data;
+      if (data?.roi) state.persystRoi = data.roi;
       state.persystError = data?.error || "";
       state.persystLoading = false;
       const sf = document.getElementById("sf-persyst");
@@ -1374,17 +1544,83 @@
           sf.textContent = "Memory · err";
         } else {
           const cnt = (data.memories || []).length;
-          sf.textContent = cnt > 0 ? `Memory · ${cnt}` : (st.running ? "Memory · live" : (st.db_exists ? "Memory · standby" : "Memory · ready"));
+          const pct = data.roi?.per_query_benchmark?.selective_savings_pct;
+          const pctTxt = pct > 0 ? ` · -${Math.round(pct)}% tok` : "";
+          sf.textContent = cnt > 0 ? `Memory · ${cnt}${pctTxt}` : (st.running ? "Memory · live" : (st.db_exists ? "Memory · standby" : "Memory · ready"));
         }
       }
-      renderPovIfChanged("persyst", { data, err: state.persystError, loading: state.persystLoading, sort: state.persystSort });
+      renderPovIfChanged("persyst", { data, roi: state.persystRoi, err: state.persystError, loading: state.persystLoading, sort: state.persystSort });
+      if (state.povMode === "tokens" && data?.roi) renderPov();
     } catch (e) {
       state.persystLoading = false;
       state.persystError = String(e?.message || e || "Connection error");
       const sf = document.getElementById("sf-persyst");
       if (sf) sf.textContent = "Memory · err";
-      renderPovIfChanged("persyst", { data: state.persystData, err: state.persystError, loading: false, sort: state.persystSort });
+      renderPovIfChanged("persyst", { data: state.persystData, roi: state.persystRoi, err: state.persystError, loading: false, sort: state.persystSort });
     }
+  }
+
+  async function refreshPersystRoi() {
+    if (!state.activeSessionId) return;
+    try {
+      const res = await apiGet(`/api/persyst/roi?session=${state.activeSessionId}`);
+      if (res?.ok && res.roi) {
+        state.persystRoi = res.roi;
+        if (state.povMode === "tokens" || state.povMode === "persyst") renderPov();
+      }
+    } catch (_) {}
+  }
+
+  function renderPersystRoiCard(roi, compact = false) {
+    if (!roi) return "";
+    const ret = roi.retrieval || {};
+    const corp = roi.corpus || {};
+    const pq = roi.per_query_benchmark || {};
+    const rules = roi.rules_context || {};
+    const verdict = roi.verdict || "NO_DATA";
+    const vCol = verdict === "STRONG_SAVING" ? "var(--green)" : (verdict === "MODEST_SAVING" ? "var(--gold)" : (verdict === "OVERHEAD" ? "var(--red)" : "var(--text-mute)"));
+    const vTag = verdict === "STRONG_SAVING" ? "SELECTIVE OK" : (verdict === "MODEST_SAVING" ? "MODEST" : (verdict === "OVERHEAD" ? "OVERHEAD" : "NO DATA"));
+    const savePct = Math.max(0, Math.min(100, Number(pq.selective_savings_pct || 0)));
+    const rec = (roi.recommendations || [])[0] || "";
+    const rulesReady = Boolean(rules.found);
+    return `
+      <div class="harness-card" style="border-color:rgba(74,222,128,0.28)">
+        <div class="git-sec-hdr">
+          <span>PERSYST CONTEXT EFFICIENCY <b style="color:${vCol};margin-left:4px">● ${vTag}</b></span>
+          <div style="display:flex;gap:4px">
+            ${compact ? `<button id="btn-tok-open-mem" class="btn-tiny">Open Mem</button>` : ""}
+            ${!rulesReady ? `<button data-ps-init="1" class="btn-tiny" style="color:var(--gold);border-color:rgba(224,175,104,0.45)" title="Create .agents/AGENTS.md Active Context so agents avoid extra search tool calls">⚡ Init Rules</button>` : ""}
+            <button id="btn-ps-optimize" class="btn-tiny" style="color:var(--green);border-color:rgba(74,222,128,0.45)" title="Compress verbose summaries and refresh AGENTS.md Active Context">⚡ Optimize</button>
+          </div>
+        </div>
+        <div class="stat-kpis" style="margin-top:4px">
+          <div class="kpi-card">
+            <div class="kpi-val" style="color:${verdict === "OVERHEAD" ? "var(--amber)" : "var(--green)"}">${fmtTokens(ret.combined_saved_tokens || 0)}</div>
+            <div class="kpi-lbl">vs Full DB Dump</div>
+            <div class="tok-kpi-sub">${ret.combined_savings_pct || 0}% selective · ${ret.total_calls || 0} calls</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-val" style="color:var(--cyan)">${fmtTokens(pq.optimized_compact_wire_tokens || 0)}</div>
+            <div class="kpi-lbl">Per-Query Payload</div>
+            <div class="tok-kpi-sub">vs ${fmtTokens(pq.full_corpus_tokens || 0)} corpus (-${pq.wire_savings_pct || 0}% vs verbose)</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-val" style="color:${rulesReady ? "var(--green)" : "var(--amber)"}">${rulesReady ? `${fmtTokens(rules.injected_tokens || 0)}/t` : "Off"}</div>
+            <div class="kpi-lbl">Active Rules File</div>
+            <div class="tok-kpi-sub">${rulesReady ? "Zero-tool-call AGENTS.md" : "Init rules to skip tool calls"}</div>
+          </div>
+        </div>
+        <div class="tok-ratio-bar" style="margin-top:6px" title="Selective retrieval vs full DB dump: ${savePct}%">
+          <div style="width:${savePct}%;background:${verdict === "OVERHEAD" ? "var(--amber)" : "var(--green)"}"></div>
+          <div style="width:${100 - savePct}%;background:rgba(148,163,184,0.25)"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:5px;font-size:10px;color:var(--text-dim)">
+          <span>${corp.active_memories || 0} active (${fmtTokens(corp.raw_active_tokens || 0)} tok) · ${corp.archived_memories || 0} stale blocked</span>
+          <span>Summary -${corp.summary_compression_pct || 0}% · ${ret.duplicates_avoided || 0} dedups</span>
+        </div>
+        <div style="margin-top:4px;font-size:9.5px;color:var(--text-mute)">Note: savings compare compact recall vs dumping the whole DB; eager MCP tool schemas still add prompt tokens per turn.</div>
+        ${rec ? `<div style="margin-top:3px;font-size:10px;color:var(--text-dim)">→ ${escHtml(rec)}</div>` : ""}
+      </div>`;
   }
 
   function parseMemoryCategory(content) {
@@ -1729,12 +1965,12 @@
             <div class="kpi-card">
               <div class="kpi-val" style="color:var(--cyan)">${fmtTokens(tk.active_ctx)}</div>
               <div class="kpi-lbl">Live Context</div>
-              <div class="tok-kpi-sub">${escHtml(tk.active_model)}</div>
+              <div class="tok-kpi-sub" title="${escHtml(tk.active_model)}">${escHtml(tk.active_model)}</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-val">${fmtTokens(tk.total_24h)}</div>
               <div class="kpi-lbl">24h Tokens</div>
-              <div class="tok-kpi-sub">All: ${fmtTokens(tk.total_all)} · ${tk.turns} turns</div>
+              <div class="tok-kpi-sub" title="All: ${fmtTokens(tk.total_all)} · ${tk.turns} turns">All: ${fmtTokens(tk.total_all)} · ${tk.turns} turns</div>
             </div>
             <div class="kpi-card">
               <div class="kpi-val" style="color:var(--green)">${tk.cache_hit_pct}%</div>
@@ -1780,6 +2016,8 @@
               <div class="tok-src-row"><span>Model</span><b style="max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(oc.active_model || "—")}</b></div>
             </div>
           </div>
+
+          ${renderPersystRoiCard(state.persystRoi || state.persystData?.roi, true)}
 
           ${turnBars ? `
           <div>
@@ -2001,6 +2239,7 @@
               <select id="harness-dispatch-agent">
                 <option value="agy">⚡ Antigravity</option>
                 <option value="opencode">◆ OpenCode</option>
+                ${state.customAgents.map((a) => `<option value="${escHtml(a.id)}">◈ ${escHtml(a.label)}</option>`).join("")}
               </select>
               <label style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--text-dim)" title="Use structured API when connected">
                 <input id="harness-prefer-api" type="checkbox" checked style="width:auto;height:auto" /> API
@@ -2065,6 +2304,7 @@
       const ps = state.persystData;
       const st = ps?.status || {};
       const wired = ps?.mcp_wired || {};
+      const rulesInfo = ps?.rules || {};
       const list = state.persystSearchResults !== null ? state.persystSearchResults : (ps?.memories || []);
       document.getElementById("pov-filename").textContent = "Project Memory";
       document.getElementById("pov-path").textContent = st.installed ? `Workspace · ${st.workspace_id} (${st.db_size_kb || 0} KB)` : "Memory engine not detected";
@@ -2082,6 +2322,7 @@
       const pinnedRoot = wired.pinned_root || "";
       const pinnedSrcs = (wired.pinned_sources || []).join(", ");
       const needWire = !wired.agy || !wired.opencode || Boolean(pinnedRoot);
+      const needRules = !rulesInfo.found;
       const ctxPack = state.persystContextPack;
       const cons = state.persystConsolidation;
       const stats = ps.stats || [];
@@ -2135,9 +2376,11 @@
               <span class="mcp-badge">${escHtml(healthLbl)}</span>
               <span class="mcp-badge ${wired.agy ? "agy" : ""}">AGY ${wired.agy ? "✓" : "—"}</span>
               <span class="mcp-badge ${wired.opencode ? "opencode" : ""}">OC ${wired.opencode ? "✓" : "—"}</span>
+              <span class="mcp-badge ${rulesInfo.found ? "agy" : ""}" title="${escHtml(rulesInfo.file || "No .agents/AGENTS.md Persyst block")}">Rules ${rulesInfo.found ? "✓" : "—"}</span>
             </div>
             <div class="ps-actions-row">
-              ${needWire ? `<button id="btn-ps-wire" class="btn-tiny" style="color:${pinnedRoot ? "var(--amber)" : "var(--green)"};border-color:${pinnedRoot ? "rgba(245,158,11,0.5)" : "rgba(74,222,128,0.45)"}" title="Register dynamic workspace-scoped memory MCP in Antigravity & OpenCode">${pinnedRoot ? "⚡ Unpin MCP" : "+ Wire MCP"}</button>` : ""}
+              ${(needWire || needRules) ? `<button data-ps-init="1" class="btn-tiny" style="color:${pinnedRoot ? "var(--amber)" : "var(--green)"};border-color:${pinnedRoot ? "rgba(245,158,11,0.5)" : "rgba(74,222,128,0.45)"}" title="Configure dynamic MCP + .agents/AGENTS.md Active Context for this workspace">${pinnedRoot ? "⚡ Unpin & Init" : "⚡ Init Native"}</button>` : ""}
+              ${needWire ? `<button id="btn-ps-wire" class="btn-tiny" title="Register dynamic workspace-scoped memory MCP in Antigravity & OpenCode">Wire MCP</button>` : ""}
               <button data-ps-reconnect="1" class="btn-tiny" title="Restart & verify memory MCP bridge">↻ Reconnect</button>
               <button id="btn-ps-ingest" class="btn-tiny" title="Ingest recent git commits into project memory">↻ Ingest Git</button>
               <button id="btn-ps-watch" class="btn-tiny" title="Watch git repo every 5 min">◎ Watch</button>
@@ -2147,6 +2390,9 @@
           ${pinnedRoot ? `<div class="mcp-test-msg fail" style="display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--amber);background:rgba(245,158,11,0.12)"><span>⚠ Global ScopeKeep config (${escHtml(pinnedSrcs || "MCP")}) is pinned to <code>${escHtml(pinnedRoot)}</code>, so agent memories won't save to this workspace.</span><button data-ps-wire="1" class="btn-tiny" style="color:var(--amber)">Unpin</button></div>` : ""}
           ${errMsg ? `<div class="mcp-test-msg fail" style="display:flex;align-items:center;justify-content:space-between;gap:8px"><span>✕ ${escHtml(errMsg)}</span><button data-ps-reconnect="1" class="btn-tiny">↻ Retry</button></div>` : ""}
           ${state.persystLoading && !list.length ? `<div class="diff-empty" style="padding:10px">Waking ScopeKeep memory bridge…</div>` : ""}
+
+          <!-- TOKEN SAVINGS & ROI TELEMETRY -->
+          ${renderPersystRoiCard(ps.roi || state.persystRoi, false)}
 
           <!-- CONTEXT PACK COMPILER (TOKEN-BUDGETED GRAPH RECALL) -->
           <div class="harness-card">
@@ -2600,6 +2846,16 @@
       }
       return;
     }
+    if (ev.target.closest("[data-ps-init]")) {
+      toast("Initializing native Persyst rules & active context…", "ok");
+      const res = await apiAction(`/api/persyst/init-workspace?session=${state.activeSessionId}`, {}, "Native Persyst init failed");
+      if (res.ok) {
+        if (res.optimization?.after) state.persystRoi = res.optimization.after;
+        toast(`Persyst configured (${res.rules?.file || ".agents/AGENTS.md"})`, "ok");
+        await Promise.all([refreshPersyst(true), refreshMcp(), refreshTree(), refreshEvents()]);
+      }
+      return;
+    }
     if (ev.target.id === "btn-ps-ingest") {
       toast("Ingesting recent git commits into memory…", "ok");
       const res = await apiAction(`/api/persyst/ingest?session=${state.activeSessionId}`, { count: 20 }, "Git ingest failed");
@@ -2623,6 +2879,23 @@
         state.persystConsolidation = res.result;
         renderPov();
       }
+      return;
+    }
+    if (ev.target.id === "btn-ps-optimize") {
+      toast("Optimizing Persyst summaries & rules…");
+      const res = await apiAction(`/api/persyst/optimize?session=${state.activeSessionId}`, {}, "Optimization failed");
+      if (res.ok && res.result) {
+        if (res.result.after) state.persystRoi = res.result.after;
+        const rSaved = res.result.rules_tokens_saved_per_turn || 0;
+        const sUpd = res.result.summaries_updated || 0;
+        toast(`Optimized: ${sUpd} summaries compressed, -${rSaved} tok/turn in rules`, "ok");
+        refreshPersyst(true);
+        if (state.povMode === "tokens") renderPov();
+      }
+      return;
+    }
+    if (ev.target.id === "btn-tok-open-mem") {
+      setPovMode("persyst");
       return;
     }
     if (ev.target.id === "btn-ps-cons-close") {
@@ -3762,9 +4035,14 @@
       const idx = Number(ev.code.slice(5)) - 1;
       if (state.sessions[idx]) selectSession(state.sessions[idx].id);
     }
-    else if (ev.altKey && !ev.shiftKey && ev.code === "Digit1") { ev.preventDefault(); switchAgent("agy"); }
-    else if (ev.altKey && !ev.shiftKey && ev.code === "Digit2") { ev.preventDefault(); switchAgent("opencode"); }
-    else if (ev.altKey && !ev.shiftKey && ev.code === "Digit3") { ev.preventDefault(); switchAgent("shell"); }
+    else if (ev.altKey && !ev.shiftKey && /^Digit[1-9]$/.test(ev.code)) {
+      const idx = Number(ev.code.slice(5)) - 1;
+      const ids = allAgentIds();
+      if (ids[idx]) {
+        ev.preventDefault();
+        switchAgent(ids[idx]);
+      }
+    }
     else if (ev.altKey && ev.code === "KeyS") { ev.preventDefault(); document.getElementById("btn-toggle-split").click(); }
   });
 
@@ -3779,7 +4057,42 @@
     }
   });
 
-  document.querySelectorAll(".agent-tab").forEach((btn) => btn.addEventListener("click", () => switchAgent(btn.dataset.agent)));
+  document.getElementById("agent-tabs").addEventListener("click", (ev) => {
+    const rm = ev.target.closest("[data-rm-agent]");
+    if (rm) {
+      ev.stopPropagation();
+      removeCustomAgent(rm.dataset.rmAgent);
+      return;
+    }
+    const tab = ev.target.closest(".agent-tab[data-agent]");
+    if (tab) switchAgent(tab.dataset.agent);
+  });
+  document.getElementById("btn-add-agent").addEventListener("click", openAgentModal);
+  const agentModal = document.getElementById("agent-modal-overlay");
+  document.getElementById("agent-modal-close").addEventListener("click", () => agentModal.classList.add("hidden"));
+  agentModal.addEventListener("click", (ev) => { if (ev.target === agentModal) agentModal.classList.add("hidden"); });
+  document.getElementById("agent-preset-list").addEventListener("click", (ev) => {
+    const sw = ev.target.closest("[data-switch-preset]");
+    if (sw) {
+      agentModal.classList.add("hidden");
+      switchAgent(sw.dataset.switchPreset);
+      return;
+    }
+    const add = ev.target.closest("[data-add-preset]");
+    if (add) {
+      const p = (state.agentPresets || []).find((x) => x.id === add.dataset.addPreset);
+      if (p) addCustomAgent({ id: p.id, label: p.label, command: p.command, color: p.color });
+    }
+  });
+  document.getElementById("agent-add-btn").addEventListener("click", () => {
+    const label = document.getElementById("agent-in-label").value.trim();
+    const command = document.getElementById("agent-in-cmd").value.trim();
+    if (!label || !command) { toast("Enter both a label and a CLI command"); return; }
+    addCustomAgent({ label, command });
+  });
+  document.getElementById("agent-in-cmd").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") document.getElementById("agent-add-btn").click();
+  });
   document.getElementById("btn-toggle-split").addEventListener("click", (ev) => {
     state.splitMode = !state.splitMode;
     ev.currentTarget.classList.toggle("active", state.splitMode);
@@ -3856,7 +4169,9 @@
     for (const agent of visibleAgents()) getTermSlot(agent)?.restart();
   });
   document.getElementById("btn-redraw-agent").addEventListener("click", () => {
-    TERM_SLOTS.opencode?.redraw();
+    for (const ag of visibleAgents()) {
+      if (ag !== "shell") TERM_SLOTS[ag]?.redraw();
+    }
   });
   document.getElementById("btn-follow-ai").addEventListener("click", (ev) => {
     state.followAI = !state.followAI;
@@ -3916,13 +4231,17 @@
 
   // ── ROCK-SOLID DEBOUNCED TERMINAL FIT & RESPONSIVE LAYOUT CLAMPING ────
   let fitTimer = null;
+  let isDraggingSplitter = false;
   function scheduleTerminalFit(immediate = false) {
     clearTimeout(fitTimer);
     if (immediate) {
       fitVisibleTerminals();
       return;
     }
-    fitTimer = setTimeout(() => fitVisibleTerminals(), 95);
+    fitTimer = setTimeout(() => fitVisibleTerminals(), 140);
+  }
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => scheduleTerminalFit(false)).catch(() => {});
   }
 
   function clampPaneWidths() {
@@ -3955,7 +4274,7 @@
 
   // Observe real container dimension changes for both terminal hosts & graph wrap
   const ro = new ResizeObserver(() => {
-    scheduleTerminalFit(false);
+    if (!isDraggingSplitter) scheduleTerminalFit(false);
     drawCodeMap();
   });
   ro.observe(document.getElementById("slot-primary"));
@@ -3966,6 +4285,7 @@
   document.querySelectorAll(".splitter").forEach((sp) => {
     sp.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
+      isDraggingSplitter = true;
       sp.classList.add("dragging");
       const target = document.getElementById(sp.dataset.left);
       const isRight = sp.dataset.side === "right";
@@ -3979,6 +4299,7 @@
         drawCodeMap();
       };
       const onUp = () => {
+        isDraggingSplitter = false;
         sp.classList.remove("dragging");
         window.removeEventListener("mousemove", onMove);
         window.removeEventListener("mouseup", onUp);
@@ -4106,6 +4427,16 @@
         return;
       }
 
+      if (msg.type === "agents_update") {
+        if (Array.isArray(msg.custom)) state.customAgents = msg.custom;
+        if (Array.isArray(msg.presets)) state.agentPresets = msg.presets;
+        renderAgentTabs();
+        if (!document.getElementById("agent-modal-overlay")?.classList.contains("hidden")) {
+          renderAgentModal();
+        }
+        return;
+      }
+
       if (msg.type === "agent_status") {
         const s = state.sessions.find((x) => x.id === msg.session_id);
         if (s && s.agents) {
@@ -4181,7 +4512,7 @@
     restoreLayout();
     updateClock();
     setInterval(updateClock, 1000);
-    await Promise.all([loadUiState(), refreshSessions(), refreshMacros()]);
+    await Promise.all([loadUiState(), refreshAgents(), refreshSessions(), refreshMacros()]);
 
     // Restore last active session if present and saved
     const savedActivePath = state.uiState?.active_path;
@@ -4308,7 +4639,10 @@
   }
   expandBtn.addEventListener("click", () => toggleMapExpand());
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && mapPaneEl.classList.contains("map-expanded")) toggleMapExpand(false);
+    if (ev.key === "Escape") {
+      if (mapPaneEl.classList.contains("map-expanded")) toggleMapExpand(false);
+      document.getElementById("agent-modal-overlay")?.classList.add("hidden");
+    }
   });
 
   // Font zoom A- / A+ (persisted in backend ui_state + localStorage)

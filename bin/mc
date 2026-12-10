@@ -5,8 +5,12 @@ set -euo pipefail
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 
+PYTHON_BIN="python3"
+if [[ -x "$REPO_DIR/.venv/bin/python3" ]]; then
+  PYTHON_BIN="$REPO_DIR/.venv/bin/python3"
+fi
+
 MODE="launch"
-WEB_ARGS=()
 case "${1:-}" in
   doctor)
     MODE="doctor"; shift ;;
@@ -46,26 +50,50 @@ if [[ "$MODE" == "doctor" ]]; then
     fi
   }
 
-  echo "Mission Control dependency check"
-  check "python3" python3 --version
-  check "aiohttp" python3 -c "import aiohttp"
-  check "PyGObject (gi)" python3 -c "import gi"
-  check "GTK 4.0" python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk"
-  check "WebKitGTK 6.0" python3 -c "import gi; gi.require_version('WebKit', '6.0'); from gi.repository import WebKit"
+  echo "Mission Control dependency check ($PYTHON_BIN)"
+  check "python3" "$PYTHON_BIN" --version
+  check "aiohttp" "$PYTHON_BIN" -c "import aiohttp"
+  check "PyGObject (gi)" "$PYTHON_BIN" -c "import gi"
+  check "GTK 4.0" "$PYTHON_BIN" -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk"
+  check "WebKitGTK 6.0" "$PYTHON_BIN" -c "import gi; gi.require_version('WebKit', '6.0'); from gi.repository import WebKit"
   check "git" command -v git
   check "ripgrep (rg)" command -v rg
   check "ss (iproute2)" command -v ss
-  check "zsh" command -v zsh
   check "xdg-open" command -v xdg-open
+  optional "zsh (falls back to bash)" command -v zsh
+  optional "Node.js (for Persyst memory)" command -v node
+  optional "Persyst / ScopeKeep memory" "$PYTHON_BIN" -c "import sys; sys.path.insert(0, '$REPO_DIR'); from persyst_bridge import find_persyst_command; assert find_persyst_command()"
   optional "Ghostty" command -v ghostty
   optional "Antigravity CLI (agy)" command -v agy
   optional "OpenCode CLI" command -v opencode
+  optional "Codex CLI" command -v codex
+  optional "Claude Code CLI" command -v claude
+  optional "Gemini CLI" command -v gemini
+  optional "Aider CLI" command -v aider
   optional "GitHub CLI (gh)" command -v gh
   optional "notify-send" command -v notify-send
 
   if [[ "$failed" -ne 0 ]]; then
     echo
-    echo "Install missing required packages, then run: mc doctor"
+    DISTRO_ID=""
+    DISTRO_LIKE=""
+    if [[ -r /etc/os-release ]]; then
+      # shellcheck disable=SC1091
+      source /etc/os-release
+      DISTRO_ID="${ID:-}"
+      DISTRO_LIKE="${ID_LIKE:-}"
+    fi
+    if [[ "$DISTRO_ID" == "arch" || "$DISTRO_LIKE" == *arch* ]]; then
+      echo "Install missing Arch Linux packages:"
+      echo "  sudo pacman -S --needed python-gobject gtk4 webkitgtk-6.0 python-aiohttp git ripgrep iproute2 xdg-utils nodejs npm"
+    elif [[ "$DISTRO_ID" == "fedora" || "$DISTRO_LIKE" == *fedora* ]]; then
+      echo "Install missing Fedora packages:"
+      echo "  sudo dnf install python3-gobject gtk4 webkitgtk6.0 python3-aiohttp git ripgrep iproute xdg-utils nodejs npm"
+    else
+      echo "Install missing Debian/Ubuntu packages:"
+      echo "  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 python3-aiohttp git ripgrep iproute2 xdg-utils nodejs npm"
+    fi
+    echo "Then re-run: mc doctor"
     exit 1
   fi
   echo
@@ -81,11 +109,11 @@ fi
 TARGET="$(cd "$TARGET" && pwd)"
 
 if [[ "$MODE" == "web" ]]; then
-  exec python3 "$REPO_DIR/server.py" --web "$TARGET" "${@:2}"
+  exec "$PYTHON_BIN" "$REPO_DIR/server.py" --web "$TARGET" "${@:2}"
 fi
 
 if [[ "$MODE" == "foreground" ]]; then
-  exec python3 "$REPO_DIR/app.py" "$TARGET"
+  exec "$PYTHON_BIN" "$REPO_DIR/app.py" "$TARGET"
 fi
 
 LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/mission-control"
@@ -98,7 +126,7 @@ if [[ -f "$LOG_FILE" ]]; then
   fi
 fi
 
-nohup python3 "$REPO_DIR/app.py" "$TARGET" >>"$LOG_FILE" 2>&1 &
+nohup "$PYTHON_BIN" "$REPO_DIR/app.py" "$TARGET" >>"$LOG_FILE" 2>&1 &
 disown
 echo "Mission Control started for $TARGET"
 echo "  log: $LOG_FILE"

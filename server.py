@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import codecs
 import fcntl
 import gc
 import json
@@ -30,6 +31,8 @@ from typing import Dict, List, Optional, Set, Tuple
 from aiohttp import WSMsgType, web
 
 from harness import (
+    AGENT_PRESETS,
+    BUILTIN_AGENT_IDS,
     StateStore,
     StructuredBridge,
     VerifyRetryLoop,
@@ -239,11 +242,15 @@ class SystemTelemetry:
 
 # ── PTY MANAGER ──────────────────────────────────────────────────────────────
 _ANSI_BYTES_RE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_DEC_PRIVATE_MODE_RE = re.compile(rb"\x1b\[\?([0-9;]+)([hl])")
+_TRACKED_DEC_MODES = (1, 25, 47, 1000, 1002, 1003, 1004, 1006, 1015, 1047, 1049, 2004)
 
 
 class PtyProcess:
-    def __init__(self, agent: str, cwd: str, on_event=None, on_complete=None, on_status=None, workspace_root: Optional[str] = None):
+    def __init__(self, agent: str, cwd: str, on_event=None, on_complete=None, on_status=None, workspace_root: Optional[str] = None, command: Optional[str] = None, label: Optional[str] = None):
         self.agent = agent
+        self.command = command.strip() if isinstance(command, str) and command.strip() else None
+        self.label = label or ("Antigravity" if agent == "agy" else ("OpenCode" if agent == "opencode" else ("Shell" if agent == "shell" else agent.upper())))
         self.cwd = cwd
         self.workspace_root = os.path.abspath(workspace_root or cwd)
         self.on_event = on_event
@@ -254,6 +261,11 @@ class PtyProcess:
         self.clients: Set[web.WebSocketResponse] = set()
         self.buffer = bytearray()
         self.max_buffer = 48_000
+        self._buffer_truncated = False
+        self._utf8_decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._dec_modes: Dict[int, bool] = {}
+        self._mode_tail = b""
+        self._nudge_handle = None
         self.last_output = 0.0
         self._last_real_output = 0.0
         self.started_at = 0.0
@@ -272,6 +284,60 @@ class PtyProcess:
         self._idle_notified = True
         self._visible_bytes = 0
         self._last_reported_status = "stopped"
+
+    @property
+    def in_alt_screen(self) -> bool:
+        return bool(self._dec_modes.get(1049) or self._dec_modes.get(1047) or self._dec_modes.get(47))
+
+    def _update_dec_modes(self, data: bytes):
+        chunk = self._mode_tail + data
+        last_end = 0
+        for m in _DEC_PRIVATE_MODE_RE.finditer(chunk):
+            enabled = m.group(2) == b"h"
+            for part in m.group(1).split(b";"):
+                if not part:
+                    continue
+                try:
+                    code = int(part)
+                except ValueError:
+                    continue
+                if code in _TRACKED_DEC_MODES:
+                    self._dec_modes[code] = enabled
+            last_end = m.end()
+        # Retain a small tail if a DEC private mode escape is split across os.read() calls.
+        rem = chunk[last_end:]
+        esc_idx = rem.rfind(b"\x1b")
+        if esc_idx != -1 and (len(rem) - esc_idx) <= 24:
+            self._mode_tail = rem[esc_idx:]
+        else:
+            self._mode_tail = b""
+
+    def mode_restore_sequence(self) -> str:
+        """Build escape sequence restoring active DEC private modes for a reconnecting client."""
+        parts: List[str] = []
+        for alt in (1049, 1047, 47):
+            if self._dec_modes.get(alt):
+                parts.append(f"\x1b[?{alt}h")
+                break
+        for code in (1, 1000, 1002, 1003, 1004, 1006, 1015, 2004):
+            if self._dec_modes.get(code):
+                parts.append(f"\x1b[?{code}h")
+        if self._dec_modes.get(25) is False:
+            parts.append("\x1b[?25l")
+        return "".join(parts)
+
+    def replay_text(self) -> str:
+        """Decode buffered main-screen output cleanly without mid-UTF-8 garbage."""
+        if not self.buffer:
+            return ""
+        raw = bytes(self.buffer)
+        if self._buffer_truncated:
+            idx = 0
+            n = len(raw)
+            while idx < n and (raw[idx] & 0xC0) == 0x80:
+                idx += 1
+            raw = raw[idx:]
+        return raw.decode("utf-8", errors="replace")
 
     def set_cwd(self, new_cwd: str):
         self.cwd = os.path.abspath(new_cwd)
@@ -298,7 +364,7 @@ class PtyProcess:
                 should_notify = (
                     not self._idle_notified
                     and (now - self._prompt_sent_at) >= 3.0
-                    and self.agent in ("agy", "opencode")
+                    and self.agent != "shell"
                 )
                 self._awaiting_response = False
                 self._was_working = False
@@ -321,14 +387,19 @@ class PtyProcess:
         return "idle"
 
     def _build_command(self) -> List[str]:
+        sh = shutil.which("zsh") or shutil.which("bash") or "/bin/sh"
         if self.agent == "agy":
-            return ["zsh", "-ic", "clear; agy; exec zsh"]
+            return [sh, "-ic", f"clear; agy; exec {sh}"]
         if self.agent == "opencode":
-            return ["zsh", "-ic", "clear; opencode; exec zsh"]
-        return ["zsh", "-i"]
+            return [sh, "-ic", f"clear; opencode; exec {sh}"]
+        if self.agent == "shell":
+            return [sh, "-i"]
+        if self.command:
+            return [sh, "-ic", f"clear; {self.command}; exec {sh}"]
+        return [sh, "-i"]
 
-    def start(self, loop: asyncio.AbstractEventLoop):
-        if self.started and not self.exited:
+    def start(self, loop: asyncio.AbstractEventLoop, force: bool = False):
+        if not force and self.started and not self.exited:
             return
         self.close()
         self._loop = loop
@@ -339,7 +410,9 @@ class PtyProcess:
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["MC_QUIET"] = "1"
-        env["TERM_PROGRAM"] = "mission-control"
+        env["TERM_PROGRAM"] = "xterm.js"
+        if not env.get("LANG") or "utf" not in env.get("LANG", "").lower():
+            env["LANG"] = "C.UTF-8"
         env["SCOPEKEEP_WORKSPACE_ROOT"] = self.workspace_root
         env["PERSYST_WORKSPACE_ROOT"] = self.workspace_root
         local_bin = str(Path.home() / ".local" / "bin")
@@ -377,6 +450,16 @@ class PtyProcess:
         self._idle_notified = True
         self._visible_bytes = 0
         self.buffer.clear()
+        self._buffer_truncated = False
+        self._utf8_decoder.reset()
+        self._dec_modes.clear()
+        self._mode_tail = b""
+        if self._nudge_handle is not None:
+            try:
+                self._nudge_handle.cancel()
+            except Exception:
+                pass
+            self._nudge_handle = None
         loop.add_reader(master_fd, self._on_readable)
         self._emit_status("idle")
         if self.on_event:
@@ -410,11 +493,15 @@ class PtyProcess:
                     self._emit_status("working")
                     if self.on_event:
                         self.on_event("agent", f"{self.agent.upper()} streaming output")
+        self._update_dec_modes(data)
         self.buffer.extend(data)
         if len(self.buffer) > self.max_buffer:
             del self.buffer[: len(self.buffer) - self.max_buffer]
+            self._buffer_truncated = True
 
-        text = data.decode("utf-8", errors="replace")
+        text = self._utf8_decoder.decode(data, final=False)
+        if not text:
+            return
         for ws in list(self.clients):
             if not ws.closed:
                 lock = getattr(ws, "_mc_send_lock", None)
@@ -457,7 +544,7 @@ class PtyProcess:
         self._emit_status("exited")
         if self.on_event:
             self.on_event("agent", f"{self.agent.upper()} exited (code {self.exit_code})")
-        if self.on_complete and self.agent in ("agy", "opencode"):
+        if self.on_complete and self.agent != "shell":
             self.on_complete(self.agent, "exited")
         msg = "\r\n\x1b[38;2;224;175;104m[Session exited — click Restart to relaunch]\x1b[0m\r\n"
         for ws in list(self.clients):
@@ -472,7 +559,7 @@ class PtyProcess:
         if self.master_fd is not None and not self.exited:
             now = time.time()
             # Arm turn-completion tracking ONLY when user actually submits input (Enter)
-            if (b"\r" in data or b"\n" in data) and (now - self.started_at) > 1.5 and self.agent in ("agy", "opencode"):
+            if (b"\r" in data or b"\n" in data) and (now - self.started_at) > 1.5 and self.agent != "shell":
                 self._awaiting_response = True
                 self._prompt_sent_at = now
                 self._last_real_output = now
@@ -489,6 +576,12 @@ class PtyProcess:
         cols = max(20, min(cols, 400))
         rows = max(5, min(rows, 150))
         self._resize_seq += 1
+        if self._nudge_handle is not None:
+            try:
+                self._nudge_handle.cancel()
+            except Exception:
+                pass
+            self._nudge_handle = None
         if cols == self.cols and rows == self.rows:
             return
         self.cols = cols
@@ -513,20 +606,35 @@ class PtyProcess:
         """
         if self.master_fd is None or self.exited or self._loop is None:
             return
+        if self._nudge_handle is not None:
+            try:
+                self._nudge_handle.cancel()
+            except Exception:
+                pass
+            self._nudge_handle = None
         cols, rows = self.cols, self.rows
         nudge_cols = cols - 1 if cols > 20 else cols + 1
         self.resize(nudge_cols, rows)
         seq = self._resize_seq
 
         def _restore():
+            self._nudge_handle = None
             # A client resize after the nudge wins; never restore a stale size.
             if self.master_fd is not None and not self.exited and self._resize_seq == seq:
                 self.resize(cols, rows)
 
         try:
-            self._loop.call_later(0.09, _restore)
+            self._nudge_handle = self._loop.call_later(0.09, _restore)
         except RuntimeError:
             pass
+
+    def restart(self, loop: asyncio.AbstractEventLoop, cols: Optional[int] = None, rows: Optional[int] = None):
+        """Force-close any running process and spawn a fresh PTY cleanly."""
+        if cols is not None:
+            self.cols = max(20, min(int(cols), 400))
+        if rows is not None:
+            self.rows = max(5, min(int(rows), 150))
+        self.start(loop, force=True)
 
     def close(self):
         if self.master_fd is not None and self._loop is not None:
@@ -578,7 +686,7 @@ class PtyProcess:
 
 # ── PROJECT SESSION ──────────────────────────────────────────────────────────
 class ProjectSession:
-    def __init__(self, path: str, on_notify=None, on_broadcast=None, get_active_tokens=None):
+    def __init__(self, path: str, on_notify=None, on_broadcast=None, get_active_tokens=None, custom_agents: Optional[List[dict]] = None):
         self.id = uuid.uuid4().hex[:8]
         self.path = os.path.abspath(os.path.expanduser(path))
         self.name = os.path.basename(self.path) or "root"
@@ -600,10 +708,38 @@ class ProjectSession:
         self.persyst = PersystBridge(self.path)
         self.log_event("sys", f"Opened workspace {self.name}")
         self.ptys: Dict[str, PtyProcess] = {
-            "agy": PtyProcess("agy", self.path, on_event=self.log_event, on_complete=self._on_agent_complete, on_status=self._on_agent_status, workspace_root=self.path),
-            "opencode": PtyProcess("opencode", self.path, on_event=self.log_event, on_complete=self._on_agent_complete, on_status=self._on_agent_status, workspace_root=self.path),
-            "shell": PtyProcess("shell", self.path, on_event=self.log_event, on_status=self._on_agent_status, workspace_root=self.path),
+            "agy": PtyProcess("agy", self.path, on_event=self.log_event, on_complete=self._on_agent_complete, on_status=self._on_agent_status, workspace_root=self.path, label="Antigravity"),
+            "opencode": PtyProcess("opencode", self.path, on_event=self.log_event, on_complete=self._on_agent_complete, on_status=self._on_agent_status, workspace_root=self.path, label="OpenCode"),
+            "shell": PtyProcess("shell", self.path, on_event=self.log_event, on_status=self._on_agent_status, workspace_root=self.path, label="Shell"),
         }
+        for rec in (custom_agents or []):
+            self.ensure_custom_agent(rec)
+
+    def ensure_custom_agent(self, rec: dict):
+        aid = str(rec.get("id") or "").strip().lower()
+        cmd = str(rec.get("command") or "").strip()
+        lbl = str(rec.get("label") or aid).strip()
+        if not aid or not cmd or aid in BUILTIN_AGENT_IDS:
+            return
+        if aid not in self.ptys:
+            self.ptys[aid] = PtyProcess(
+                aid,
+                self.path,
+                on_event=self.log_event,
+                on_complete=self._on_agent_complete,
+                on_status=self._on_agent_status,
+                workspace_root=self.path,
+                command=cmd,
+                label=lbl,
+            )
+
+    def remove_custom_agent(self, agent_id: str):
+        aid = str(agent_id or "").strip().lower()
+        if aid in BUILTIN_AGENT_IDS:
+            return
+        p = self.ptys.pop(aid, None)
+        if p is not None:
+            p.close()
         self.harness_loop = VerifyRetryLoop(
             get_cwd=lambda ag: self.ptys[ag].cwd if ag in self.ptys else self.path,
             send_prompt=self.send_agent_prompt,
@@ -640,7 +776,8 @@ class ProjectSession:
             self._on_broadcast("agent_status", {"session_id": self.id, "agent": agent, "status": status})
 
     def _on_agent_complete(self, agent: str, reason: str):
-        label = "Antigravity" if agent == "agy" else "OpenCode"
+        p = self.ptys.get(agent)
+        label = p.label if p else ("Antigravity" if agent == "agy" else ("OpenCode" if agent == "opencode" else agent.upper()))
         msg = f"{label} finished turn in {self.name}" if reason == "idle" else f"{label} exited in {self.name}"
         self.log_event("agent", msg)
         self._fire_notify(f"Mission Control — {label}", msg, kind="agent")
@@ -821,6 +958,14 @@ class ProjectSession:
             "agent_cwds": {k: v.cwd for k, v in self.ptys.items()},
             "loop_state": self.harness_loop.state,
         }
+
+    def restart(self, loop: asyncio.AbstractEventLoop, cols: Optional[int] = None, rows: Optional[int] = None):
+        """Force-close any running process and spawn a fresh PTY cleanly."""
+        if cols is not None:
+            self.cols = max(20, min(int(cols), 400))
+        if rows is not None:
+            self.rows = max(5, min(int(rows), 150))
+        self.start(loop, force=True)
 
     def close(self):
         self.harness_loop.stop()
@@ -1013,6 +1158,7 @@ class MissionControlServer:
             on_notify=self._notify,
             on_broadcast=self.broadcast,
             get_active_tokens=lambda p=abs_p: self.tokens.snapshot(p).get("total_24h", 0),
+            custom_agents=self.store.get_agents(),
         )
         self.sessions[s.id] = s
         self.order.append(s.id)
@@ -3332,6 +3478,58 @@ def create_app(mc: MissionControlServer) -> web.Application:
         s.log_event("run", f"Sent to {agent}: {text.strip()[:48]}")
         return web.json_response({"ok": True})
 
+    def _agents_payload() -> dict:
+        custom = mc.store.get_agents()
+        custom_ids = {a["id"] for a in custom}
+        presets = []
+        for pr in AGENT_PRESETS:
+            bin_name = pr["command"].split()[0]
+            presets.append({
+                **pr,
+                "installed": bool(shutil.which(bin_name)),
+                "added": pr["id"] in custom_ids,
+            })
+        built_in = [
+            {"id": "agy", "label": "Antigravity", "command": "agy", "color": "#e0af68", "installed": bool(shutil.which("agy"))},
+            {"id": "opencode", "label": "OpenCode", "command": "opencode", "color": "#bb9af7", "installed": bool(shutil.which("opencode"))},
+            {"id": "shell", "label": "Shell", "command": "zsh", "color": "#56d4ff", "installed": True},
+        ]
+        custom_out = []
+        for a in custom:
+            bin_name = a["command"].split()[0]
+            custom_out.append({**a, "installed": bool(shutil.which(bin_name))})
+        return {"built_in": built_in, "custom": custom_out, "presets": presets}
+
+    async def api_agents_get(_req):
+        return web.json_response(await asyncio.to_thread(_agents_payload))
+
+    async def api_agents_add(req):
+        body = await req.json()
+        try:
+            rec = mc.store.add_agent(
+                str(body.get("label") or ""),
+                str(body.get("command") or ""),
+                agent_id=body.get("id"),
+                color=body.get("color"),
+            )
+            for s in mc.sessions.values():
+                s.ensure_custom_agent(rec)
+            payload = await asyncio.to_thread(_agents_payload)
+            mc.broadcast("agents_update", payload)
+            return web.json_response({"ok": True, "agent": rec, **payload})
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+    async def api_agents_delete(req):
+        aid = req.match_info["aid"]
+        if not mc.store.delete_agent(aid):
+            return web.json_response({"ok": False, "error": "Agent not found or built-in"}, status=400)
+        for s in mc.sessions.values():
+            s.remove_custom_agent(aid)
+        payload = await asyncio.to_thread(_agents_payload)
+        mc.broadcast("agents_update", payload)
+        return web.json_response({"ok": True, **payload})
+
     async def api_macros_get(_req):
         return web.json_response({"macros": mc.store.get_macros()})
 
@@ -3403,7 +3601,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"error": "no session"}, status=404)
         body = await req.json()
         agent = str(body.get("agent") or "opencode")
-        if agent not in ("agy", "opencode", "shell"):
+        if agent not in s.ptys:
             return web.json_response({"error": "invalid agent"}, status=400)
         slug = str(body.get("slug") or "")
         try:
@@ -3412,7 +3610,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             p.set_cwd(res["path"])
             loop = asyncio.get_running_loop()
             if p.started and not p.exited:
-                p.start(loop)
+                p.restart(loop)
             s.log_event("harness", f"Isolated {agent.upper()} in worktree {res['branch']}")
             return web.json_response({"ok": True, "worktree": res})
         except Exception as e:
@@ -3461,7 +3659,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             if os.path.abspath(p.cwd) == wt_path:
                 p.set_cwd(s.path)
                 if p.started and not p.exited:
-                    p.start(loop)
+                    p.restart(loop)
         try:
             br = await asyncio.to_thread(s.worktrees.remove, wt_path, True)
             s.invalidate_git()
@@ -3480,7 +3678,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
         prefer_api = bool(body.get("prefer_api", True))
         use_persyst = bool(body.get("use_persyst", True))
         persyst_budget = int(body.get("persyst_budget") or 2000)
-        if agent not in ("agy", "opencode") or not prompt:
+        if agent not in s.ptys or agent == "shell" or not prompt:
             return web.json_response({"ok": False, "error": "Agent and prompt required"}, status=400)
 
         final_prompt = prompt
@@ -3518,6 +3716,71 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"ok": True, "via": via, "persyst_injected": persyst_injected, "detail": detail})
 
     # ── PERSYST / SCOPEKEEP PROJECT MEMORY APIs ──
+    PERSYST_CONTEXT_START = "<!-- PERSYST_CONTEXT_START -->"
+    PERSYST_CONTEXT_END = "<!-- PERSYST_CONTEXT_END -->"
+    PERSYST_RULES_TEMPLATE = (
+        "# ScopeKeep / Persyst Project Memory\n\n"
+        "## Active Context (Read First — Zero Extra Tool Calls)\n"
+        "Check this block before calling `search_memories` or `get_optimized_context`. "
+        "If the rule, decision, or architecture fact you need is already here (or visible in the files you are reading), "
+        "**do NOT call Persyst search tools** — avoid extra tool-call roundtrips.\n\n"
+        "<!-- PERSYST_CONTEXT_START -->\n"
+        "<!-- PERSYST_CONTEXT_END -->\n\n"
+        "## Disciplined Memory Usage\n"
+        "- **Recall**: Call `search_memories` only when you need cross-session history, prior decisions, or gotchas not in Active Context or the current files.\n"
+        "- **Save**: Call `add_memory` only for durable architecture decisions, non-obvious platform pitfalls, or explicit user rules. Never store trivial Q&A, secrets, or facts already obvious from code.\n"
+    )
+
+    def _persyst_rules_status(proj: str) -> dict:
+        if not proj:
+            return {"found": False, "file": ""}
+        pp = Path(proj)
+        candidates = (
+            pp / ".agents" / "AGENTS.md",
+            pp / ".cursor" / "rules" / "scopekeep.mdc",
+            pp / ".github" / "copilot-instructions.md",
+            pp / ".cursorrules",
+            pp / ".scopekeeprules.md",
+        )
+        for fp in candidates:
+            if not fp.is_file():
+                continue
+            try:
+                raw = fp.read_text(encoding="utf-8", errors="ignore")
+                if PERSYST_CONTEXT_START in raw and PERSYST_CONTEXT_END in raw:
+                    return {"found": True, "file": str(fp.relative_to(pp))}
+            except OSError:
+                pass
+        return {"found": False, "file": ""}
+
+    def _ensure_persyst_rules_file(proj: str) -> dict:
+        pp = Path(proj)
+        target = pp / ".agents" / "AGENTS.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_file():
+            existing = target.read_text(encoding="utf-8", errors="ignore")
+            if PERSYST_CONTEXT_START in existing and PERSYST_CONTEXT_END in existing:
+                return {"created": False, "updated": False, "file": ".agents/AGENTS.md"}
+            merged = existing.rstrip() + "\n\n" + PERSYST_RULES_TEMPLATE
+            target.write_text(merged, encoding="utf-8")
+            return {"created": False, "updated": True, "file": ".agents/AGENTS.md"}
+        target.write_text(PERSYST_RULES_TEMPLATE, encoding="utf-8")
+        return {"created": True, "updated": False, "file": ".agents/AGENTS.md"}
+
+    def _schedule_persyst_rules_sync(s: ProjectSession):
+        if not s.persyst.installed:
+            return
+        if not _persyst_rules_status(s.path).get("found"):
+            return
+
+        async def _sync():
+            try:
+                await s.persyst.call_tool("optimize_token_budget", {}, timeout=15.0)
+            except Exception:
+                pass
+
+        asyncio.create_task(_sync())
+
     def _persyst_mcp_wired(proj: str) -> dict:
         info = mc.mcp.list_all(proj)
         agy_ok = any(sv["name"] in ("scopekeep", "persyst") and sv["harness"] == "agy" and sv["enabled"] for sv in info["servers"])
@@ -3567,8 +3830,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
         eager = req.query.get("eager", "0") == "1"
         st = s.persyst.status_info()
         wired = await asyncio.to_thread(_persyst_mcp_wired, s.path)
+        rules = await asyncio.to_thread(_persyst_rules_status, s.path)
         memories = []
         stats = []
+        roi = None
         error = ""
         if st["installed"] and (eager or st["running"]):
             try:
@@ -3579,14 +3844,22 @@ def create_app(mc: MissionControlServer) -> web.Application:
                 sres = await s.persyst.call_tool("get_agent_stats", {}, timeout=8.0)
                 if isinstance(sres, dict):
                     stats = sres.get("stats") or []
+                try:
+                    rres = await s.persyst.call_tool("get_token_savings", {}, timeout=8.0)
+                    if isinstance(rres, dict) and not rres.get("error"):
+                        roi = rres
+                except Exception:
+                    roi = None
                 st = s.persyst.status_info()
             except Exception as e:
                 error = str(e)
         return web.json_response({
             "status": st,
             "mcp_wired": wired,
+            "rules": rules,
             "memories": memories,
             "stats": stats,
+            "roi": roi,
             "error": error,
         })
 
@@ -3628,6 +3901,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
                 timeout=15.0,
             )
             s.log_event("persyst", f"Saved memory: {content[:54]}")
+            _schedule_persyst_rules_sync(s)
             mc.broadcast("persyst_update", {"session_id": s.id})
             return web.json_response({"ok": True, "result": res})
         except Exception as e:
@@ -3645,6 +3919,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
         try:
             res = await s.persyst.call_tool("delete_memory", {"id": mid}, timeout=10.0)
             s.log_event("persyst", f"Deleted memory #{mid}")
+            _schedule_persyst_rules_sync(s)
             mc.broadcast("persyst_update", {"session_id": s.id})
             return web.json_response({"ok": True, "result": res})
         except Exception as e:
@@ -3706,6 +3981,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
         try:
             res = await s.persyst.call_tool("ingest_git_commits", {"repo_path": s.path, "count": count}, timeout=25.0)
             s.log_event("persyst", f"Ingested up to {count} git commits into memory")
+            _schedule_persyst_rules_sync(s)
             mc.broadcast("persyst_update", {"session_id": s.id})
             return web.json_response({"ok": True, "result": res})
         except Exception as e:
@@ -3733,6 +4009,40 @@ def create_app(mc: MissionControlServer) -> web.Application:
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
+    async def api_persyst_roi(req):
+        s = mc.get_session(req.query.get("session"))
+        if not s or not s.persyst.installed:
+            return web.json_response({"ok": False, "roi": None})
+        try:
+            res = await s.persyst.call_tool("get_token_savings", {}, timeout=12.0)
+            if isinstance(res, dict) and res.get("error"):
+                return web.json_response({"ok": False, "error": res["error"], "roi": None}, status=400)
+            return web.json_response({"ok": True, "roi": res})
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e), "roi": None}, status=400)
+
+    async def api_persyst_optimize(req):
+        s = mc.get_session(req.query.get("session"))
+        if not s:
+            return web.json_response({"error": "no session"}, status=404)
+        try:
+            res = await s.persyst.call_tool("optimize_token_budget", {}, timeout=25.0)
+            trimmed = int((res or {}).get("rules_tokens_saved_per_turn") or 0) if isinstance(res, dict) else 0
+            s.log_event("persyst", f"Optimized Persyst token budget (-{trimmed} tok/turn in rules)")
+            mc.broadcast("persyst_update", {"session_id": s.id})
+            return web.json_response({"ok": True, "result": res})
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+    def _wire_persyst_targets(proj: str, target: str, cmd: str, args: List[str]) -> List[str]:
+        if target == "both":
+            written: List[str] = []
+            written.extend(mc.mcp.add_server(proj, "scopekeep", "agy-global", "stdio", cmd, args, "", {}))
+            written.extend(mc.mcp.add_server(proj, "scopekeep", "opencode-global", "stdio", cmd, args, "", {"SCOPEKEEP_TOOLSET": "compact"}))
+            return written
+        env_map = {"SCOPEKEEP_TOOLSET": "compact"} if target in ("opencode-global", "opencode-workspace") else {}
+        return mc.mcp.add_server(proj, "scopekeep", target, "stdio", cmd, args, "", env_map)
+
     async def api_persyst_wire_mcp(req):
         s = mc.get_session(req.query.get("session"))
         proj = s.path if s else ""
@@ -3743,10 +4053,36 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": "Persyst installation not found"}, status=400)
         cmd, args, _ = spec
         try:
-            written = await asyncio.to_thread(mc.mcp.add_server, proj, "scopekeep", target, "stdio", cmd, args, "", {})
+            written = await asyncio.to_thread(_wire_persyst_targets, proj, target, cmd, args)
             if s:
                 s.log_event("persyst", f"Wired Persyst MCP → {', '.join(written)}")
             return web.json_response({"ok": True, "written": written})
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+
+    async def api_persyst_init_workspace(req):
+        s = mc.get_session(req.query.get("session"))
+        if not s:
+            return web.json_response({"ok": False, "error": "no session"}, status=404)
+        spec = find_persyst_command()
+        if not spec:
+            return web.json_response({"ok": False, "error": "Persyst installation not found"}, status=400)
+        cmd, args, _ = spec
+        try:
+            wired = await asyncio.to_thread(_persyst_mcp_wired, s.path)
+            written: List[str] = []
+            if not wired.get("agy") or not wired.get("opencode") or wired.get("pinned_root"):
+                written = await asyncio.to_thread(_wire_persyst_targets, s.path, "both", cmd, args)
+            rules_res = await asyncio.to_thread(_ensure_persyst_rules_file, s.path)
+            opt_res = await s.persyst.call_tool("optimize_token_budget", {}, timeout=25.0)
+            s.log_event("persyst", f"Initialized native Persyst rules ({rules_res.get('file', '.agents/AGENTS.md')})")
+            mc.broadcast("persyst_update", {"session_id": s.id})
+            return web.json_response({
+                "ok": True,
+                "written_mcp": written,
+                "rules": rules_res,
+                "optimization": opt_res,
+            })
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
@@ -3785,13 +4121,38 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
         p = s.ptys[agent]
         loop = asyncio.get_running_loop()
-        if not p.started or p.exited:
+        init_cols = init_rows = None
+        try:
+            if "cols" in req.query and "rows" in req.query:
+                init_cols = max(20, min(int(req.query["cols"]), 400))
+                init_rows = max(5, min(int(req.query["rows"]), 150))
+        except (TypeError, ValueError):
+            init_cols = init_rows = None
+
+        was_running = p.started and not p.exited
+        if not was_running:
+            if init_cols and init_rows:
+                p.cols = init_cols
+                p.rows = init_rows
             p.start(loop)
 
         p.clients.add(ws)
-        if p.buffer:
-            await ws.send_str(p.buffer.decode("utf-8", errors="replace"))
-            p.nudge_repaint()
+        if was_running:
+            if p.in_alt_screen:
+                # Never replay a truncated raw ring buffer into an alt-screen TUI
+                # like OpenCode (causes broken right-edge borders & lost mouse mode).
+                restore_seq = p.mode_restore_sequence()
+                await ws.send_str(restore_seq + "\x1b[2J\x1b[H")
+                if init_cols and init_rows and (init_cols != p.cols or init_rows != p.rows):
+                    p.resize(init_cols, init_rows)
+                else:
+                    p.nudge_repaint()
+            else:
+                replay = p.replay_text()
+                if replay:
+                    await ws.send_str(replay)
+                if init_cols and init_rows and (init_cols != p.cols or init_rows != p.rows):
+                    p.resize(init_cols, init_rows)
 
         try:
             async for msg in ws:
@@ -3806,7 +4167,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
                             elif ctype == "redraw":
                                 p.nudge_repaint()
                             elif ctype == "restart":
-                                p.start(loop)
+                                r_cols = ctrl.get("cols")
+                                r_rows = ctrl.get("rows")
+                                p.restart(loop, cols=r_cols, rows=r_rows)
                         except Exception:
                             pass
                     else:
@@ -3847,6 +4210,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
     app.router.add_post("/api/open-url", api_open_url)
     app.router.add_post("/api/open-ghostty", api_open_ghostty)
     app.router.add_post("/api/send-input", api_send_input)
+    app.router.add_get("/api/agents", api_agents_get)
+    app.router.add_post("/api/agents", api_agents_add)
+    app.router.add_delete("/api/agents/{aid}", api_agents_delete)
     app.router.add_get("/api/macros", api_macros_get)
     app.router.add_post("/api/macros", api_macros_add)
     app.router.add_delete("/api/macros/{mid}", api_macros_delete)
@@ -3872,7 +4238,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
     app.router.add_post("/api/persyst/ingest", api_persyst_ingest)
     app.router.add_post("/api/persyst/watch", api_persyst_watch)
     app.router.add_post("/api/persyst/consolidate", api_persyst_consolidate)
+    app.router.add_get("/api/persyst/roi", api_persyst_roi)
+    app.router.add_post("/api/persyst/optimize", api_persyst_optimize)
     app.router.add_post("/api/persyst/wire-mcp", api_persyst_wire_mcp)
+    app.router.add_post("/api/persyst/init-workspace", api_persyst_init_workspace)
     app.router.add_post("/api/persyst/reconnect", api_persyst_reconnect)
     async def api_notifications(_req):
         return web.json_response({

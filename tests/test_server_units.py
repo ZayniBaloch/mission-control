@@ -354,6 +354,82 @@ class PtyResizeTests(unittest.TestCase):
             self.assertEqual((p.cols, p.rows), (130, 45))
             self.assertEqual(ioctl.call_count, 2)
 
+    def test_dec_private_mode_tracking_and_restore(self):
+        p = self._proc()
+        self.assertFalse(p.in_alt_screen)
+        # Split escape sequence across two chunks to simulate partial os.read()
+        p._update_dec_modes(b"\x1b[?1049h\x1b[?1000;10")
+        p._update_dec_modes(b"06h\x1b[?2004h\x1b[?25l")
+        self.assertTrue(p.in_alt_screen)
+        seq = p.mode_restore_sequence()
+        self.assertIn("\x1b[?1049h", seq)
+        self.assertIn("\x1b[?1000h", seq)
+        self.assertIn("\x1b[?1006h", seq)
+        self.assertIn("\x1b[?2004h", seq)
+        self.assertIn("\x1b[?25l", seq)
+        # Exiting alt screen disables in_alt_screen cleanly
+        p._update_dec_modes(b"\x1b[?1049l\x1b[?1000l\x1b[?25h")
+        self.assertFalse(p.in_alt_screen)
+        self.assertNotIn("\x1b[?1049h", p.mode_restore_sequence())
+        self.assertNotIn("\x1b[?1000h", p.mode_restore_sequence())
+        self.assertNotIn("\x1b[?25l", p.mode_restore_sequence())
+
+    def test_incremental_utf8_and_truncated_replay_skip_continuation_bytes(self):
+        p = self._proc()
+        box = "╭─╮".encode("utf-8")  # 9 bytes (3 bytes per glyph)
+        # Split right in the middle of the first 3-byte box-drawing character
+        out1 = p._utf8_decoder.decode(box[:2], final=False)
+        out2 = p._utf8_decoder.decode(box[2:], final=False)
+        self.assertEqual(out1 + out2, "╭─╮")
+        self.assertNotIn("\ufffd", out1 + out2)
+
+        # Truncated buffer starting with stray UTF-8 continuation bytes should not emit U+FFFD
+        p.buffer = bytearray(box[1:])
+        p._buffer_truncated = True
+        replayed = p.replay_text()
+        self.assertEqual(replayed, "─╮")
+        self.assertNotIn("\ufffd", replayed)
+
+    def test_restart_forces_close_and_respawns_running_pty(self):
+        p = self._proc()
+        p.started = True
+        p.exited = False
+        called = {}
+
+        def fake_start(loop, force=False):
+            called["loop"] = loop
+            called["force"] = force
+
+        with mock.patch.object(p, "start", side_effect=fake_start):
+            p.restart(p._loop, cols=132, rows=42)
+        self.assertTrue(called.get("force"))
+        self.assertEqual((p.cols, p.rows), (132, 42))
+
+    def test_custom_agent_pty_command_and_state_store_crud(self):
+        from harness import StateStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.json")
+            rec = store.add_agent("Codex", "codex --full-auto", agent_id="codex", color="#4ade80")
+            self.assertEqual(rec["id"], "codex")
+            self.assertEqual(rec["command"], "codex --full-auto")
+            self.assertEqual(len(store.get_agents()), 1)
+
+            # Duplicate and built-in IDs are rejected
+            with self.assertRaises(ValueError):
+                store.add_agent("Codex 2", "codex", agent_id="codex")
+            with self.assertRaises(ValueError):
+                store.add_agent("OpenCode", "opencode", agent_id="opencode")
+
+            # Custom agent PTY builds command with detected shell (falls back to bash if zsh missing)
+            p = PtyProcess("codex", tmp, command=rec["command"], label=rec["label"])
+            with mock.patch("server.shutil.which", side_effect=lambda b: "/usr/bin/bash" if b == "bash" else None):
+                cmd = p._build_command()
+            self.assertEqual(cmd, ["/usr/bin/bash", "-ic", "clear; codex --full-auto; exec /usr/bin/bash"])
+
+            self.assertTrue(store.delete_agent("codex"))
+            self.assertEqual(store.get_agents(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
