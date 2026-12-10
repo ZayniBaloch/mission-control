@@ -714,6 +714,15 @@ class ProjectSession:
         }
         for rec in (custom_agents or []):
             self.ensure_custom_agent(rec)
+        self.harness_loop = VerifyRetryLoop(
+            get_cwd=lambda ag: self.ptys[ag].cwd if ag in self.ptys else self.path,
+            send_prompt=self.send_agent_prompt,
+            get_agent_status=lambda ag: self.ptys[ag].status() if ag in self.ptys else "stopped",
+            get_active_tokens=self._get_active_tokens,
+            on_event=self.log_event,
+            on_notify=self._fire_notify,
+            recall_memory=self.recall_persyst_context,
+        )
 
     def ensure_custom_agent(self, rec: dict):
         aid = str(rec.get("id") or "").strip().lower()
@@ -740,15 +749,6 @@ class ProjectSession:
         p = self.ptys.pop(aid, None)
         if p is not None:
             p.close()
-        self.harness_loop = VerifyRetryLoop(
-            get_cwd=lambda ag: self.ptys[ag].cwd if ag in self.ptys else self.path,
-            send_prompt=self.send_agent_prompt,
-            get_agent_status=lambda ag: self.ptys[ag].status() if ag in self.ptys else "stopped",
-            get_active_tokens=self._get_active_tokens,
-            on_event=self.log_event,
-            on_notify=self._fire_notify,
-            recall_memory=self.recall_persyst_context,
-        )
 
     async def recall_persyst_context(self, query: str, max_tokens: int = 1600, agent_id: str = "mission-control") -> str:
         if not self.persyst.installed or not self.persyst.db_path().is_file():

@@ -430,6 +430,27 @@ class PtyResizeTests(unittest.TestCase):
             self.assertTrue(store.delete_agent("codex"))
             self.assertEqual(store.get_agents(), [])
 
+    def test_project_session_initializes_harness_loop_and_serializes(self):
+        from server import ProjectSession
+
+        with tempfile.TemporaryDirectory() as tmp:
+            s = ProjectSession(
+                tmp,
+                custom_agents=[{"id": "codex", "label": "Codex", "command": "codex", "color": "#4ade80"}],
+            )
+            try:
+                self.assertIsNotNone(s.harness_loop)
+                self.assertIn("codex", s.ptys)
+                d = s.to_dict()
+                self.assertEqual(d["path"], os.path.abspath(tmp))
+                self.assertIn("codex", d["agents"])
+                self.assertEqual(d["loop_state"], "idle")
+                s.remove_custom_agent("codex")
+                self.assertNotIn("codex", s.ptys)
+                self.assertIsNotNone(s.harness_loop)
+            finally:
+                s.close()
+
 
 if __name__ == "__main__":
     unittest.main()
