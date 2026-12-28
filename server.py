@@ -3279,10 +3279,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_add_session(req):
         data, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         path, err = json_str(data, "path", required=True)
-        if err:
+        if err is not None:
             return err
         path = path.strip()
         if not path:
@@ -3504,13 +3504,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         act, err = json_str(body, "action", required=True)
-        if err:
+        if err is not None:
             return err
         rel, err = json_str(body, "path")
-        if err:
+        if err is not None:
             return err
         timeout = 5.0
         if act == "stage":
@@ -3521,7 +3521,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             cmd = ["git", "checkout", "--", rel]
         elif act == "commit":
             msg, err = json_str(body, "message")
-            if err:
+            if err is not None:
                 return err
             msg = msg.strip()
             if not msg:
@@ -3529,7 +3529,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             cmd = ["git", "commit", "-m", msg]
         elif act == "checkout":
             br, err = json_str(body, "branch")
-            if err:
+            if err is not None:
                 return err
             br = br.strip()
             if not br or not re.match(r"^[a-zA-Z0-9._/-]+$", br):
@@ -3537,7 +3537,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             cmd = ["git", "checkout", br]
         elif act == "new_branch":
             br, err = json_str(body, "branch")
-            if err:
+            if err is not None:
                 return err
             br = br.strip()
             if not br or not re.match(r"^[a-zA-Z0-9._/-]+$", br):
@@ -3551,7 +3551,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
             timeout = 20.0
         elif act == "stash":
             msg, err = json_str(body, "message")
-            if err:
+            if err is not None:
                 return err
             msg = msg.strip() or f"mc-stash-{time.strftime('%H%M%S')}"
             cmd = ["git", "stash", "push", "-u", "-m", msg]
@@ -3612,19 +3612,19 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         name, err = json_str(body, "name")
-        if err:
+        if err is not None:
             return err
         target, err = json_str(body, "target", "both")
-        if err:
+        if err is not None:
             return err
         transport, err = json_str(body, "transport", "stdio")
-        if err:
+        if err is not None:
             return err
         command, err = json_str(body, "command")
-        if err:
+        if err is not None:
             return err
         raw_args = body.get("args", [])
         if isinstance(raw_args, str):
@@ -3638,7 +3638,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
         else:
             return _json_error("args must be a string or list")
         url, err = json_str(body, "url")
-        if err:
+        if err is not None:
             return err
         env = body.get("env", {})
         if env is None:
@@ -3659,13 +3659,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         name, err = json_str(body, "name")
-        if err:
+        if err is not None:
             return err
         source_id, err = json_str(body, "source_id")
-        if err:
+        if err is not None:
             return err
         try:
             enabled = await asyncio.to_thread(mc.mcp.toggle_server, s.path, name, source_id)
@@ -3679,13 +3679,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         name, err = json_str(body, "name")
-        if err:
+        if err is not None:
             return err
         source_id, err = json_str(body, "source_id")
-        if err:
+        if err is not None:
             return err
         try:
             await asyncio.to_thread(mc.mcp.delete_server, s.path, name, source_id)
@@ -3699,16 +3699,16 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         name, err = json_str(body, "name")
-        if err:
+        if err is not None:
             return err
         from_source, err = json_str(body, "from_source")
-        if err:
+        if err is not None:
             return err
         to_target, err = json_str(body, "to_target")
-        if err:
+        if err is not None:
             return err
         try:
             dst = await asyncio.to_thread(mc.mcp.sync_server, s.path, name, from_source, to_target)
@@ -3722,13 +3722,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         name, err = json_str(body, "name")
-        if err:
+        if err is not None:
             return err
         source_id, err = json_str(body, "source_id")
-        if err:
+        if err is not None:
             return err
         res = await asyncio.to_thread(mc.mcp.test_server, s.path, name, source_id)
         return web.json_response(res)
@@ -3772,10 +3772,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_kill_port(req):
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         pid, err = json_int(body, "pid", 0)
-        if err:
+        if err is not None:
             return err
         if pid <= 1 or pid == os.getpid():
             return web.json_response({"error": "invalid pid"}, status=400)
@@ -3793,10 +3793,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_open_url(req):
         data, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         url, err = json_str(data, "url")
-        if err:
+        if err is not None:
             return err
         url = url.strip()
         parsed = urllib.parse.urlparse(url)
@@ -3824,13 +3824,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         agent, err = json_str(body, "agent", "shell")
-        if err:
+        if err is not None:
             return err
         text, err = json_str(body, "text")
-        if err:
+        if err is not None:
             return err
         if agent not in s.ptys or not text:
             return web.json_response({"error": "bad args"}, status=400)
@@ -3870,13 +3870,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_agents_add(req):
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         label, err = json_str(body, "label")
-        if err:
+        if err is not None:
             return err
         command, err = json_str(body, "command")
-        if err:
+        if err is not None:
             return err
         agent_id = body.get("id")
         if agent_id is not None and not isinstance(agent_id, str):
@@ -3914,13 +3914,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_macros_add(req):
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         label, err = json_str(body, "label")
-        if err:
+        if err is not None:
             return err
         prompt, err = json_str(body, "prompt")
-        if err:
+        if err is not None:
             return err
         try:
             rec = mc.store.add_macro(label, prompt)
@@ -3938,10 +3938,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_settings_post(req):
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         enabled, err = json_bool(body, "notifications_enabled")
-        if err:
+        if err is not None:
             return err
         if enabled is not None:
             mc.store.set_notifications_enabled(enabled)
@@ -3955,7 +3955,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     async def api_ui_state_post(req):
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         ui = await asyncio.to_thread(mc.store.update_ui_state, body)
         return web.json_response({"ok": True, "ui_state": ui})
@@ -3994,15 +3994,15 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         agent, err = json_str(body, "agent", "opencode")
-        if err:
+        if err is not None:
             return err
         if agent not in s.ptys:
             return web.json_response({"error": "invalid agent"}, status=400)
         slug, err = json_str(body, "slug")
-        if err:
+        if err is not None:
             return err
         try:
             res = await asyncio.to_thread(s.worktrees.create, agent, slug)
@@ -4021,13 +4021,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         agent, err = json_str(body, "agent")
-        if err:
+        if err is not None:
             return err
         wt_path, err = json_str(body, "path", s.path)
-        if err:
+        if err is not None:
             return err
         if agent not in s.ptys or not os.path.isdir(wt_path):
             return web.json_response({"ok": False, "error": "invalid agent or worktree path"}, status=400)
@@ -4044,10 +4044,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         branch, err = json_str(body, "branch")
-        if err:
+        if err is not None:
             return err
         try:
             out = await asyncio.to_thread(s.worktrees.merge, branch)
@@ -4062,10 +4062,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         raw_path, err = json_str(body, "path")
-        if err:
+        if err is not None:
             return err
         wt_path = os.path.abspath(raw_path)
         loop = asyncio.get_running_loop()
@@ -4088,27 +4088,27 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         agent, err = json_str(body, "agent", "agy")
-        if err:
+        if err is not None:
             return err
         prompt, err = json_str(body, "prompt")
-        if err:
+        if err is not None:
             return err
         prompt = prompt.strip()
         prefer_api, err = json_bool(body, "prefer_api")
-        if err:
+        if err is not None:
             return err
         if prefer_api is None:
             prefer_api = True
         use_persyst, err = json_bool(body, "use_persyst")
-        if err:
+        if err is not None:
             return err
         if use_persyst is None:
             use_persyst = True
         persyst_budget, err = json_int(body, "persyst_budget", 2000)
-        if err:
+        if err is not None:
             return err
         if agent not in s.ptys or agent == "shell" or not prompt:
             return web.json_response({"ok": False, "error": "Agent and prompt required"}, status=400)
@@ -4351,20 +4351,20 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         content, err = json_str(body, "content")
-        if err:
+        if err is not None:
             return err
         content = content.strip()
         if not content:
             return web.json_response({"ok": False, "error": "Memory content is required"}, status=400)
         importance, err = json_number(body, "importance", 0.85)
-        if err:
+        if err is not None:
             return err
         importance = max(0.0, min(1.0, importance))
         auto_supersede, err = json_bool(body, "auto_supersede")
-        if err:
+        if err is not None:
             return err
         if auto_supersede is None:
             auto_supersede = True
@@ -4392,7 +4392,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         raw_id = body.get("id")
         if isinstance(raw_id, bool) or raw_id is None:
@@ -4417,20 +4417,20 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         query, err = json_str(body, "query")
-        if err:
+        if err is not None:
             return err
         query = query.strip()
         if not query:
             return web.json_response({"ok": False, "error": "Query is required"}, status=400)
         max_tokens, err = json_int(body, "max_tokens", 3000)
-        if err:
+        if err is not None:
             return err
         max_tokens = max(500, min(max_tokens, 12000))
         agent_id, err = json_str(body, "agent_id", "mission-control")
-        if err:
+        if err is not None:
             return err
         try:
             res = await s.persyst.call_tool(
@@ -4476,10 +4476,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         count, err = json_int(body, "count", 20)
-        if err:
+        if err is not None:
             return err
         count = max(1, min(count, 100))
         try:
@@ -4555,10 +4555,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         target, err = json_str(body, "target", "both")
-        if err:
+        if err is not None:
             return err
         spec = find_persyst_command()
         if not spec:
@@ -4603,20 +4603,20 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not s:
             return session_not_found()
         body, err = await read_json_object(req)
-        if err:
+        if err is not None:
             return err
         agent, err = json_str(body, "agent", "agy")
-        if err:
+        if err is not None:
             return err
         command, err = json_str(body, "command")
-        if err:
+        if err is not None:
             return err
         command = command.strip()
         max_retries, err = json_int(body, "max_retries", 3)
-        if err:
+        if err is not None:
             return err
         token_budget, err = json_int(body, "token_budget", 0)
-        if err:
+        if err is not None:
             return err
         try:
             loop = asyncio.get_running_loop()
