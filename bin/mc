@@ -10,25 +10,138 @@ if [[ -x "$REPO_DIR/.venv/bin/python3" ]]; then
   PYTHON_BIN="$REPO_DIR/.venv/bin/python3"
 fi
 
-MODE="launch"
-case "${1:-}" in
-  doctor)
-    MODE="doctor"; shift ;;
-  --web)
-    MODE="web"; shift ;;
-  --foreground|--debug)
-    MODE="foreground"; shift ;;
-  -h|--help)
-    cat <<EOF
-Usage: mc [doctor|--web|--foreground|--debug] [DIRECTORY]
+MC_VERSION="3.0.0"
+
+usage() {
+  cat <<EOF
+Usage: mc [OPTIONS] [DIRECTORY]
+       mc doctor
 
   mc                 Launch Mission Control for DIRECTORY (default: \$PWD)
   mc --web           Run headless web server and open in your browser
   mc doctor          Check required and optional dependencies
   mc --foreground    Run with logs on the terminal (same as --debug)
+
+Options:
+  --web              Run in headless web browser mode
+  --port PORT        Bind the web server to PORT on 127.0.0.1 (use with --web)
+  --no-open          Do not auto-open a browser (use with --web)
+  --foreground       Run with logs on the terminal (same as --debug)
+  --debug            Same as --foreground
+  --version          Print the Mission Control version
+  -h, --help         Show this help message
+
+Flags may appear in any order alongside DIRECTORY.
 EOF
-    exit 0 ;;
-esac
+}
+
+die_usage() {
+  echo "$1" >&2
+  echo "Try 'mc --help' for usage." >&2
+  exit 1
+}
+
+MODE="launch"
+TARGET=""
+PORT=""
+NO_OPEN=0
+SHOW_HELP=0
+SHOW_VERSION=0
+SAW_DOCTOR=0
+SAW_WEB=0
+SAW_FOREGROUND=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      SHOW_HELP=1
+      shift
+      ;;
+    --version)
+      SHOW_VERSION=1
+      shift
+      ;;
+    doctor)
+      if [[ "$SAW_DOCTOR" -eq 1 ]]; then
+        die_usage "Unexpected extra argument: doctor"
+      fi
+      SAW_DOCTOR=1
+      shift
+      ;;
+    --web)
+      SAW_WEB=1
+      MODE="web"
+      shift
+      ;;
+    --foreground|--debug)
+      SAW_FOREGROUND=1
+      MODE="foreground"
+      shift
+      ;;
+    --port)
+      if [[ $# -lt 2 ]]; then
+        die_usage "--port requires a value"
+      fi
+      PORT="$2"
+      shift 2
+      ;;
+    --port=*)
+      PORT="${1#*=}"
+      shift
+      ;;
+    --no-open)
+      NO_OPEN=1
+      shift
+      ;;
+    --)
+      shift
+      while [[ $# -gt 0 ]]; do
+        if [[ -n "$TARGET" ]]; then
+          die_usage "Unexpected extra argument: $1"
+        fi
+        TARGET="$1"
+        shift
+      done
+      ;;
+    -*)
+      die_usage "Unknown option: $1"
+      ;;
+    *)
+      if [[ -n "$TARGET" ]]; then
+        die_usage "Unexpected extra argument: $1"
+      fi
+      TARGET="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ "$SHOW_HELP" -eq 1 ]]; then
+  usage
+  exit 0
+fi
+
+if [[ "$SHOW_VERSION" -eq 1 ]]; then
+  echo "Mission Control $MC_VERSION"
+  exit 0
+fi
+
+if [[ "$SAW_DOCTOR" -eq 1 ]]; then
+  if [[ -n "$TARGET" || "$SAW_WEB" -eq 1 || "$SAW_FOREGROUND" -eq 1 || -n "$PORT" || "$NO_OPEN" -eq 1 ]]; then
+    die_usage "mc doctor does not take a directory or launch flags"
+  fi
+  MODE="doctor"
+fi
+
+if [[ -n "$PORT" || "$NO_OPEN" -eq 1 ]]; then
+  if [[ "$MODE" != "web" ]]; then
+    die_usage "--port and --no-open require --web"
+  fi
+fi
+
+if [[ -n "$PORT" && ! "$PORT" =~ ^[0-9]+$ ]]; then
+  die_usage "Invalid --port value: $PORT"
+fi
 
 if [[ "$MODE" == "doctor" ]]; then
   failed=0
@@ -101,7 +214,7 @@ if [[ "$MODE" == "doctor" ]]; then
   exit 0
 fi
 
-TARGET="${1:-$PWD}"
+TARGET="${TARGET:-$PWD}"
 if [[ ! -d "$TARGET" ]]; then
   echo "Not a directory: $TARGET" >&2
   exit 1
@@ -109,7 +222,14 @@ fi
 TARGET="$(cd "$TARGET" && pwd)"
 
 if [[ "$MODE" == "web" ]]; then
-  exec "$PYTHON_BIN" "$REPO_DIR/server.py" --web "$TARGET" "${@:2}"
+  WEB_ARGS=(--web)
+  if [[ -n "$PORT" ]]; then
+    WEB_ARGS+=(--port "$PORT")
+  fi
+  if [[ "$NO_OPEN" -eq 1 ]]; then
+    WEB_ARGS+=(--no-open)
+  fi
+  exec "$PYTHON_BIN" "$REPO_DIR/server.py" "${WEB_ARGS[@]}" "$TARGET"
 fi
 
 if [[ "$MODE" == "foreground" ]]; then

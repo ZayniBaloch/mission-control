@@ -11,6 +11,24 @@ import threading
 if platform.machine().lower().startswith(("arm", "aarch")):
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
+
+def _resolve_initial_dir(argv=None) -> str:
+    args = sys.argv if argv is None else argv
+    target = args[1] if len(args) > 1 else os.getcwd()
+    expanded = os.path.abspath(os.path.expanduser(target))
+    if not os.path.isdir(expanded):
+        sys.stderr.write(f"Not a directory: {target}\n")
+        sys.exit(1)
+    return expanded
+
+
+# Validate the project directory before GTK/WebKit imports so a bad path
+# fails even on machines where the desktop libraries are missing.
+if __name__ == "__main__":
+    _INITIAL_DIR = _resolve_initial_dir()
+else:
+    _INITIAL_DIR = None
+
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -224,9 +242,7 @@ class MissionControlApp(Gtk.Application):
 
 
 def main():
-    target = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
-    if not os.path.isdir(os.path.expanduser(target)):
-        target = os.path.expanduser("~")
+    target = _INITIAL_DIR or _resolve_initial_dir()
     GLib.set_prgname("dev.zayn.MissionControl")
     GLib.set_application_name("Mission Control")
     app = MissionControlApp(target)
