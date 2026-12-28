@@ -18,6 +18,7 @@ import socket
 import sqlite3
 import struct
 import subprocess
+import sys
 import termios
 import threading
 import time
@@ -1291,8 +1292,10 @@ class MissionControlServer:
             self._persist_sessions()
 
     def get_session(self, sid: Optional[str]) -> Optional[ProjectSession]:
-        if sid and sid in self.sessions:
-            return self.sessions[sid]
+        # A provided session id must match exactly. Fall back to the first
+        # project only when the caller omitted the id entirely.
+        if sid is not None:
+            return self.sessions.get(sid)
         return self.sessions[self.order[0]] if self.order else None
 
     def close_all(self):
@@ -1806,7 +1809,6 @@ def _save_json_atomic(path: Path, data: dict):
         backup = path.with_suffix(path.suffix + ".mc.bak")
         try:
             shutil.copy2(path, backup)
-            os.chmod(backup, 0o600)
         except OSError:
             pass
     os.replace(tmp, path)
@@ -3049,6 +3051,149 @@ def _origin_is_local(origin: str, port: int) -> bool:
     return origin_port == port
 
 
+def _json_error(message: str) -> web.Response:
+    return web.json_response({"error": message}, status=400)
+
+
+async def read_json_object(request: web.Request) -> Tuple[Optional[dict], Optional[web.Response]]:
+    """Parse a JSON object body. Invalid JSON or non-objects become HTTP 400."""
+    try:
+        data = await request.json()
+    except Exception:
+        return None, _json_error("invalid JSON body")
+    if not isinstance(data, dict):
+        return None, _json_error("JSON body must be an object")
+    return data, None
+
+
+def json_str(
+    body: dict, key: str, default: str = "", *, required: bool = False
+) -> Tuple[Optional[str], Optional[web.Response]]:
+    if key not in body or body[key] is None:
+        if required:
+            return None, _json_error(f"{key} is required")
+        return default, None
+    val = body[key]
+    if not isinstance(val, str):
+        return None, _json_error(f"{key} must be a string")
+    return val, None
+
+
+def json_bool(body: dict, key: str) -> Tuple[Optional[bool], Optional[web.Response]]:
+    if key not in body:
+        return None, None
+    val = body[key]
+    if not isinstance(val, bool):
+        return None, _json_error(f"{key} must be a boolean")
+    return val, None
+
+
+def json_number(
+    body: dict, key: str, default: float
+) -> Tuple[Optional[float], Optional[web.Response]]:
+    if key not in body or body[key] is None:
+        return default, None
+    val = body[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None, _json_error(f"{key} must be a number")
+    return float(val), None
+
+
+def json_int(
+    body: dict, key: str, default: int
+) -> Tuple[Optional[int], Optional[web.Response]]:
+    if key not in body or body[key] is None:
+        return default, None
+    val = body[key]
+    if isinstance(val, bool) or not isinstance(val, int):
+        return None, _json_error(f"{key} must be an integer")
+    return val, None
+
+
+PERSYST_CONTEXT_CHAR_BUDGET = 2800
+_PERSYST_RULE_RELPATHS = (
+    Path(".agents") / "AGENTS.md",
+    Path(".cursor") / "rules" / "scopekeep.mdc",
+    Path(".github") / "copilot-instructions.md",
+    Path(".cursorrules"),
+    Path(".scopekeeprules.md"),
+)
+
+
+def _memory_items(payload) -> list:
+    if not isinstance(payload, dict):
+        return []
+    items = payload.get("memories") or payload.get("results") or []
+    return items if isinstance(items, list) else []
+
+
+def format_persyst_active_context(
+    memories: list, budget: int = PERSYST_CONTEXT_CHAR_BUDGET
+) -> str:
+    """Render active memories into a compact AGENTS.md context block."""
+    lines: List[str] = []
+    used = 0
+    seen = set()
+    for item in memories:
+        if isinstance(item, dict):
+            content = str(item.get("content") or "").strip()
+        else:
+            content = str(item or "").strip()
+        if not content:
+            continue
+        key = content.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        flat = " ".join(content.split())
+        avail = budget - used - (1 if lines else 0)
+        if avail < 8:
+            break
+        line = f"- {flat}"
+        if len(line) > avail:
+            cut = max(0, avail - 1)
+            if cut < 12:
+                break
+            line = line[:cut].rstrip() + "…"
+            lines.append(line)
+            break
+        lines.append(line)
+        used += len(line) + (1 if len(lines) > 1 else 0)
+    if not lines:
+        return "*No active memories loaded for this project.*"
+    return "\n".join(lines)
+
+
+def write_persyst_rules_context(proj: str, context_md: str) -> int:
+    """Replace the Active Context block in existing workspace rule files."""
+    pp = Path(proj)
+    start = "<!-- PERSYST_CONTEXT_START -->"
+    end = "<!-- PERSYST_CONTEXT_END -->"
+    block = f"{start}\n{context_md.strip()}\n{end}"
+    updated = 0
+    for rel in _PERSYST_RULE_RELPATHS:
+        fp = pp / rel
+        if not fp.is_file():
+            continue
+        try:
+            raw = fp.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        sidx = raw.find(start)
+        eidx = raw.find(end)
+        if sidx == -1 or eidx == -1 or eidx < sidx:
+            continue
+        new = raw[:sidx] + block + raw[eidx + len(end) :]
+        if new == raw:
+            continue
+        try:
+            fp.write_text(new, encoding="utf-8")
+            updated += 1
+        except OSError:
+            pass
+    return updated
+
+
 def _request_is_local(request: web.Request) -> bool:
     """Reject DNS-rebinding and cross-site requests before they reach handlers."""
     port = request.url.port or 80
@@ -3099,6 +3244,12 @@ def create_app(mc: MissionControlServer) -> web.Application:
 
     app = web.Application(middlewares=[local_guard])
 
+    def session_not_found():
+        return web.json_response({"error": "session not found"}, status=404)
+
+    def request_session(req: web.Request) -> Optional[ProjectSession]:
+        return mc.get_session(req.query.get("session"))
+
     async def favicon(_req):
         return web.FileResponse(APP_DIR / "assets" / "mission-control.svg")
 
@@ -3127,8 +3278,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"sessions": sessions})
 
     async def api_add_session(req):
-        data = await req.json()
-        path = data.get("path", "").strip()
+        data, err = await read_json_object(req)
+        if err:
+            return err
+        path, err = json_str(data, "path", required=True)
+        if err:
+            return err
+        path = path.strip()
         if not path:
             return web.json_response({"error": "missing path"}, status=400)
         expanded = os.path.abspath(os.path.expanduser(path))
@@ -3138,7 +3294,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"session": await asyncio.to_thread(s.to_dict)})
 
     async def api_delete_session(req):
-        await asyncio.to_thread(mc.remove_session, req.match_info["sid"])
+        sid = req.match_info["sid"]
+        if sid not in mc.sessions:
+            return session_not_found()
+        await asyncio.to_thread(mc.remove_session, sid)
         return web.json_response({"ok": True})
 
     async def api_browse_dirs(_req):
@@ -3167,9 +3326,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"dirs": await asyncio.to_thread(list_dirs)})
 
     async def api_tree(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
 
         def payload():
             g = s.git_summary()
@@ -3184,9 +3343,11 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response(await asyncio.to_thread(payload))
 
     async def api_search(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
         q = req.query.get("q", "").strip()
-        if not s or len(q) < 2:
+        if len(q) < 2:
             return web.json_response({"matches": []})
         cmd = [
             "rg", "--no-heading", "--line-number", "--smart-case", "--max-count", "8",
@@ -3203,9 +3364,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"matches": matches})
 
     async def api_latest(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"file": None})
+            return session_not_found()
 
         def find_latest():
             g = s.git_summary()
@@ -3246,9 +3407,11 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response(await asyncio.to_thread(find_latest))
 
     async def api_file(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
         rel = req.query.get("path", "").lstrip("/")
-        if not s or not rel:
+        if not rel:
             return web.json_response({"error": "bad request"}, status=400)
         root = os.path.realpath(s.path)
         full = os.path.realpath(os.path.join(root, rel))
@@ -3291,9 +3454,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"error": str(e)}, status=500)
 
     async def api_git(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"in_git": False})
+            return session_not_found()
 
         def payload():
             g = s.git_summary()
@@ -3325,9 +3488,11 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response(await asyncio.to_thread(payload))
 
     async def api_git_show(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
         h = req.query.get("hash", "")
-        if not s or not re.match(r"^[0-9a-fA-F]{4,40}$", h):
+        if not re.match(r"^[0-9a-fA-F]{4,40}$", h):
             return web.json_response({"error": "invalid hash"}, status=400)
         out = await asyncio.to_thread(
             run_ok, ["git", "show", "--stat", "-p", "--color=never", h], s.path
@@ -3335,12 +3500,18 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"hash": h, "diff": out[:180_000]})
 
     async def api_git_action(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        act = body.get("action")
-        rel = body.get("path", "")
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        act, err = json_str(body, "action", required=True)
+        if err:
+            return err
+        rel, err = json_str(body, "path")
+        if err:
+            return err
         timeout = 5.0
         if act == "stage":
             cmd = ["git", "add", "--", rel] if rel else ["git", "add", "-A"]
@@ -3349,17 +3520,26 @@ def create_app(mc: MissionControlServer) -> web.Application:
         elif act == "discard" and rel:
             cmd = ["git", "checkout", "--", rel]
         elif act == "commit":
-            msg = str(body.get("message", "")).strip()
+            msg, err = json_str(body, "message")
+            if err:
+                return err
+            msg = msg.strip()
             if not msg:
                 return web.json_response({"error": "Empty commit message"}, status=400)
             cmd = ["git", "commit", "-m", msg]
         elif act == "checkout":
-            br = str(body.get("branch", "")).strip()
+            br, err = json_str(body, "branch")
+            if err:
+                return err
+            br = br.strip()
             if not br or not re.match(r"^[a-zA-Z0-9._/-]+$", br):
                 return web.json_response({"error": "Invalid branch name"}, status=400)
             cmd = ["git", "checkout", br]
         elif act == "new_branch":
-            br = str(body.get("branch", "")).strip()
+            br, err = json_str(body, "branch")
+            if err:
+                return err
+            br = br.strip()
             if not br or not re.match(r"^[a-zA-Z0-9._/-]+$", br):
                 return web.json_response({"error": "Invalid branch name"}, status=400)
             cmd = ["git", "checkout", "-b", br]
@@ -3370,7 +3550,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
             cmd = ["git", "push"]
             timeout = 20.0
         elif act == "stash":
-            msg = str(body.get("message", "")).strip() or f"mc-stash-{time.strftime('%H%M%S')}"
+            msg, err = json_str(body, "message")
+            if err:
+                return err
+            msg = msg.strip() or f"mc-stash-{time.strftime('%H%M%S')}"
             cmd = ["git", "stash", "push", "-u", "-m", msg]
         elif act == "stash_pop":
             cmd = ["git", "stash", "pop"]
@@ -3407,114 +3590,165 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"ok": False, "error": (err or out).strip()}, status=400)
 
     async def api_stats(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({})
+            return session_not_found()
         return web.json_response(await asyncio.to_thread(build_repo_stats, s.path))
 
     async def api_tokens(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        return web.json_response(await asyncio.to_thread(mc.tokens.snapshot, proj))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        return web.json_response(await asyncio.to_thread(mc.tokens.snapshot, s.path))
 
     async def api_mcp_list(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        return web.json_response(await asyncio.to_thread(mc.mcp.list_all, proj))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        return web.json_response(await asyncio.to_thread(mc.mcp.list_all, s.path))
 
     async def api_mcp_add(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        body = await req.json()
-        name = str(body.get("name") or "")
-        target = str(body.get("target") or "both")
-        transport = str(body.get("transport") or "stdio")
-        command = str(body.get("command") or "")
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        name, err = json_str(body, "name")
+        if err:
+            return err
+        target, err = json_str(body, "target", "both")
+        if err:
+            return err
+        transport, err = json_str(body, "transport", "stdio")
+        if err:
+            return err
+        command, err = json_str(body, "command")
+        if err:
+            return err
         raw_args = body.get("args", [])
         if isinstance(raw_args, str):
             args = shlex.split(raw_args) if raw_args.strip() else []
         elif isinstance(raw_args, list):
-            args = [str(x) for x in raw_args]
-        else:
+            if not all(isinstance(x, (str, int, float)) or x is None for x in raw_args):
+                return _json_error("args must be a list of strings")
+            args = [str(x) for x in raw_args if x is not None]
+        elif raw_args is None:
             args = []
-        url = str(body.get("url") or "")
-        env = body.get("env") if isinstance(body.get("env"), dict) else {}
+        else:
+            return _json_error("args must be a string or list")
+        url, err = json_str(body, "url")
+        if err:
+            return err
+        env = body.get("env", {})
+        if env is None:
+            env = {}
+        if not isinstance(env, dict):
+            return _json_error("env must be an object")
         try:
             written = await asyncio.to_thread(
-                mc.mcp.add_server, proj, name, target, transport, command, args, url, env
+                mc.mcp.add_server, s.path, name, target, transport, command, args, url, env
             )
-            if s:
-                s.log_event("mcp", f"Added MCP '{name}' → {', '.join(written)}")
+            s.log_event("mcp", f"Added MCP '{name}' → {', '.join(written)}")
             return web.json_response({"ok": True, "written": written})
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_mcp_toggle(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        body = await req.json()
-        name = str(body.get("name") or "")
-        source_id = str(body.get("source_id") or "")
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        name, err = json_str(body, "name")
+        if err:
+            return err
+        source_id, err = json_str(body, "source_id")
+        if err:
+            return err
         try:
-            enabled = await asyncio.to_thread(mc.mcp.toggle_server, proj, name, source_id)
-            if s:
-                s.log_event("mcp", f"{'Enabled' if enabled else 'Disabled'} MCP '{name}' ({source_id})")
+            enabled = await asyncio.to_thread(mc.mcp.toggle_server, s.path, name, source_id)
+            s.log_event("mcp", f"{'Enabled' if enabled else 'Disabled'} MCP '{name}' ({source_id})")
             return web.json_response({"ok": True, "enabled": enabled})
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_mcp_delete(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        body = await req.json()
-        name = str(body.get("name") or "")
-        source_id = str(body.get("source_id") or "")
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        name, err = json_str(body, "name")
+        if err:
+            return err
+        source_id, err = json_str(body, "source_id")
+        if err:
+            return err
         try:
-            await asyncio.to_thread(mc.mcp.delete_server, proj, name, source_id)
-            if s:
-                s.log_event("mcp", f"Removed MCP '{name}' ({source_id})")
+            await asyncio.to_thread(mc.mcp.delete_server, s.path, name, source_id)
+            s.log_event("mcp", f"Removed MCP '{name}' ({source_id})")
             return web.json_response({"ok": True})
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_mcp_sync(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        body = await req.json()
-        name = str(body.get("name") or "")
-        from_source = str(body.get("from_source") or "")
-        to_target = str(body.get("to_target") or "")
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        name, err = json_str(body, "name")
+        if err:
+            return err
+        from_source, err = json_str(body, "from_source")
+        if err:
+            return err
+        to_target, err = json_str(body, "to_target")
+        if err:
+            return err
         try:
-            dst = await asyncio.to_thread(mc.mcp.sync_server, proj, name, from_source, to_target)
-            if s:
-                s.log_event("mcp", f"Synced MCP '{name}' → {dst}")
+            dst = await asyncio.to_thread(mc.mcp.sync_server, s.path, name, from_source, to_target)
+            s.log_event("mcp", f"Synced MCP '{name}' → {dst}")
             return web.json_response({"ok": True, "target": dst})
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_mcp_test(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        body = await req.json()
-        name = str(body.get("name") or "")
-        source_id = str(body.get("source_id") or "")
-        res = await asyncio.to_thread(mc.mcp.test_server, proj, name, source_id)
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        name, err = json_str(body, "name")
+        if err:
+            return err
+        source_id, err = json_str(body, "source_id")
+        if err:
+            return err
+        res = await asyncio.to_thread(mc.mcp.test_server, s.path, name, source_id)
         return web.json_response(res)
 
     async def api_tasks(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"tasks": []})
+            return session_not_found()
         return web.json_response({"tasks": await asyncio.to_thread(s.detect_tasks)})
 
     async def api_events(req):
-        s = mc.get_session(req.query.get("session"))
-        return web.json_response({"events": s.events if s else []})
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        return web.json_response({"events": s.events})
 
     async def api_graph(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"nodes": [], "edges": [], "arch": [], "total_files": 0})
+            return session_not_found()
 
         def payload():
             g = s.git_summary()
@@ -3537,8 +3771,12 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"servers": servers})
 
     async def api_kill_port(req):
-        body = await req.json()
-        pid = int(body.get("pid", 0))
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        pid, err = json_int(body, "pid", 0)
+        if err:
+            return err
         if pid <= 1 or pid == os.getpid():
             return web.json_response({"error": "invalid pid"}, status=400)
         servers = await asyncio.to_thread(scan_localhost)
@@ -3554,8 +3792,13 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"error": str(e)}, status=400)
 
     async def api_open_url(req):
-        data = await req.json()
-        url = str(data.get("url", "")).strip()
+        data, err = await read_json_object(req)
+        if err:
+            return err
+        url, err = json_str(data, "url")
+        if err:
+            return err
+        url = url.strip()
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme in ("http", "https") and parsed.netloc:
             try:
@@ -3566,9 +3809,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"error": "invalid url"}, status=400)
 
     async def api_open_ghostty(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
         try:
             subprocess.Popen(["ghostty", f"--working-directory={s.path}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
@@ -3577,12 +3820,18 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"ok": True})
 
     async def api_send_input(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        agent = body.get("agent", "shell")
-        text = str(body.get("text", ""))
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        agent, err = json_str(body, "agent", "shell")
+        if err:
+            return err
+        text, err = json_str(body, "text")
+        if err:
+            return err
         if agent not in s.ptys or not text:
             return web.json_response({"error": "bad args"}, status=400)
         p = s.ptys[agent]
@@ -3620,13 +3869,27 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response(await asyncio.to_thread(_agents_payload))
 
     async def api_agents_add(req):
-        body = await req.json()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        label, err = json_str(body, "label")
+        if err:
+            return err
+        command, err = json_str(body, "command")
+        if err:
+            return err
+        agent_id = body.get("id")
+        if agent_id is not None and not isinstance(agent_id, str):
+            return _json_error("id must be a string")
+        color = body.get("color")
+        if color is not None and not isinstance(color, str):
+            return _json_error("color must be a string")
         try:
             rec = mc.store.add_agent(
-                str(body.get("label") or ""),
-                str(body.get("command") or ""),
-                agent_id=body.get("id"),
-                color=body.get("color"),
+                label,
+                command,
+                agent_id=agent_id,
+                color=color,
             )
             for s in mc.sessions.values():
                 s.ensure_custom_agent(rec)
@@ -3650,9 +3913,17 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"macros": mc.store.get_macros()})
 
     async def api_macros_add(req):
-        body = await req.json()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        label, err = json_str(body, "label")
+        if err:
+            return err
+        prompt, err = json_str(body, "prompt")
+        if err:
+            return err
         try:
-            rec = mc.store.add_macro(str(body.get("label") or ""), str(body.get("prompt") or ""))
+            rec = mc.store.add_macro(label, prompt)
             return web.json_response({"ok": True, "macro": rec, "macros": mc.store.get_macros()})
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
@@ -3666,9 +3937,14 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"notifications_enabled": mc.store.notifications_enabled()})
 
     async def api_settings_post(req):
-        body = await req.json()
-        if "notifications_enabled" in body:
-            mc.store.set_notifications_enabled(bool(body["notifications_enabled"]))
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        enabled, err = json_bool(body, "notifications_enabled")
+        if err:
+            return err
+        if enabled is not None:
+            mc.store.set_notifications_enabled(enabled)
         return web.json_response({"ok": True, "notifications_enabled": mc.store.notifications_enabled()})
 
     async def api_ui_state_get(_req):
@@ -3678,14 +3954,16 @@ def create_app(mc: MissionControlServer) -> web.Application:
         })
 
     async def api_ui_state_post(req):
-        body = await req.json()
+        body, err = await read_json_object(req)
+        if err:
+            return err
         ui = await asyncio.to_thread(mc.store.update_ui_state, body)
         return web.json_response({"ok": True, "ui_state": ui})
 
     async def api_architectures(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"summary": {}, "entrypoints": [], "ui_modules": [], "core_modules": [], "routes": [], "data_assets": [], "services": [], "dep_edges": []})
+            return session_not_found()
 
         def payload():
             g = s.git_summary()
@@ -3696,9 +3974,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response(await asyncio.to_thread(payload))
 
     async def api_harness_status(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"worktrees": [], "bridge": {}, "loop": {}, "agent_cwds": {}})
+            return session_not_found()
         agent_cwds = {k: v.cwd for k, v in s.ptys.items()}
         wts = await asyncio.to_thread(s.worktrees.list_worktrees, agent_cwds)
         br = await asyncio.to_thread(mc.bridge.status)
@@ -3712,14 +3990,20 @@ def create_app(mc: MissionControlServer) -> web.Application:
         })
 
     async def api_worktree_create(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        agent = str(body.get("agent") or "opencode")
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        agent, err = json_str(body, "agent", "opencode")
+        if err:
+            return err
         if agent not in s.ptys:
             return web.json_response({"error": "invalid agent"}, status=400)
-        slug = str(body.get("slug") or "")
+        slug, err = json_str(body, "slug")
+        if err:
+            return err
         try:
             res = await asyncio.to_thread(s.worktrees.create, agent, slug)
             p = s.ptys[agent]
@@ -3733,12 +4017,18 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_worktree_bind(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        agent = str(body.get("agent") or "")
-        wt_path = str(body.get("path") or s.path)
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        agent, err = json_str(body, "agent")
+        if err:
+            return err
+        wt_path, err = json_str(body, "path", s.path)
+        if err:
+            return err
         if agent not in s.ptys or not os.path.isdir(wt_path):
             return web.json_response({"ok": False, "error": "invalid agent or worktree path"}, status=400)
         p = s.ptys[agent]
@@ -3750,11 +4040,15 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return web.json_response({"ok": True, "cwd": p.cwd})
 
     async def api_worktree_merge(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        branch = str(body.get("branch") or "")
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        branch, err = json_str(body, "branch")
+        if err:
+            return err
         try:
             out = await asyncio.to_thread(s.worktrees.merge, branch)
             s.invalidate_git()
@@ -3764,11 +4058,16 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_worktree_remove(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        wt_path = os.path.abspath(str(body.get("path") or ""))
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        raw_path, err = json_str(body, "path")
+        if err:
+            return err
+        wt_path = os.path.abspath(raw_path)
         loop = asyncio.get_running_loop()
         # Rebind any agent currently pointing at this worktree back to main repo first
         for p in s.ptys.values():
@@ -3785,15 +4084,32 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_harness_dispatch(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        agent = str(body.get("agent") or "agy")
-        prompt = str(body.get("prompt") or "").strip()
-        prefer_api = bool(body.get("prefer_api", True))
-        use_persyst = bool(body.get("use_persyst", True))
-        persyst_budget = int(body.get("persyst_budget") or 2000)
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        agent, err = json_str(body, "agent", "agy")
+        if err:
+            return err
+        prompt, err = json_str(body, "prompt")
+        if err:
+            return err
+        prompt = prompt.strip()
+        prefer_api, err = json_bool(body, "prefer_api")
+        if err:
+            return err
+        if prefer_api is None:
+            prefer_api = True
+        use_persyst, err = json_bool(body, "use_persyst")
+        if err:
+            return err
+        if use_persyst is None:
+            use_persyst = True
+        persyst_budget, err = json_int(body, "persyst_budget", 2000)
+        if err:
+            return err
         if agent not in s.ptys or agent == "shell" or not prompt:
             return web.json_response({"ok": False, "error": "Agent and prompt required"}, status=400)
 
@@ -3889,9 +4205,43 @@ def create_app(mc: MissionControlServer) -> web.Application:
         if not _persyst_rules_status(s.path).get("found"):
             return
 
+        async def _collect_active_memories():
+            collected = []
+            seen = set()
+            fetched = False
+            for tool in ("get_important_memories", "get_recent_memories"):
+                try:
+                    res = await s.persyst.call_tool(tool, {"limit": 24}, timeout=12.0)
+                except Exception:
+                    continue
+                fetched = True
+                for item in _memory_items(res):
+                    if not isinstance(item, dict):
+                        continue
+                    key = item.get("id")
+                    if key is None:
+                        key = item.get("content")
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    collected.append(item)
+            return fetched, collected
+
         async def _sync():
             try:
-                await s.persyst.call_tool("optimize_token_budget", {}, timeout=15.0)
+                # ScopeKeep's add_memory path rewrites AGENTS.md from one fixed
+                # query. Wait for that updater, then write the full active set.
+                await asyncio.sleep(0.45)
+                fetched, collected = await _collect_active_memories()
+                if not fetched:
+                    return
+                context_md = format_persyst_active_context(collected)
+                await asyncio.to_thread(write_persyst_rules_context, s.path, context_md)
+                await asyncio.sleep(0.45)
+                fetched, collected = await _collect_active_memories()
+                if fetched:
+                    context_md = format_persyst_active_context(collected)
+                    await asyncio.to_thread(write_persyst_rules_context, s.path, context_md)
             except Exception:
                 pass
 
@@ -3939,9 +4289,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
         }
 
     async def api_persyst_overview(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"status": {"installed": False}, "memories": [], "stats": []})
+            return session_not_found()
         sort_by = req.query.get("sort", "recent")
         eager = req.query.get("eager", "0") == "1"
         st = s.persyst.status_info()
@@ -3980,12 +4330,14 @@ def create_app(mc: MissionControlServer) -> web.Application:
         })
 
     async def api_persyst_search(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
         q = req.query.get("q", "").strip()
         mode = req.query.get("mode", "rrf")
         if mode not in ("rrf", "hybrid", "bm25", "vector"):
             mode = "rrf"
-        if not s or not q:
+        if not q:
             return web.json_response({"results": []})
         try:
             res = await s.persyst.call_tool("search_memories", {"query": q, "mode": mode, "limit": 12}, timeout=15.0)
@@ -3995,15 +4347,27 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e), "results": []}, status=400)
 
     async def api_persyst_add(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        content = str(body.get("content") or "").strip()
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        content, err = json_str(body, "content")
+        if err:
+            return err
+        content = content.strip()
         if not content:
             return web.json_response({"ok": False, "error": "Memory content is required"}, status=400)
-        importance = max(0.0, min(1.0, float(body.get("importance", 0.85))))
-        auto_supersede = bool(body.get("auto_supersede", True))
+        importance, err = json_number(body, "importance", 0.85)
+        if err:
+            return err
+        importance = max(0.0, min(1.0, importance))
+        auto_supersede, err = json_bool(body, "auto_supersede")
+        if err:
+            return err
+        if auto_supersede is None:
+            auto_supersede = True
         try:
             res = await s.persyst.call_tool(
                 "add_memory",
@@ -4024,13 +4388,20 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_delete(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        try:
-            mid = int(body.get("id"))
-        except (TypeError, ValueError):
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        raw_id = body.get("id")
+        if isinstance(raw_id, bool) or raw_id is None:
+            return web.json_response({"ok": False, "error": "Invalid memory id"}, status=400)
+        if isinstance(raw_id, int):
+            mid = raw_id
+        elif isinstance(raw_id, str) and raw_id.strip().isdigit():
+            mid = int(raw_id.strip())
+        else:
             return web.json_response({"ok": False, "error": "Invalid memory id"}, status=400)
         try:
             res = await s.persyst.call_tool("delete_memory", {"id": mid}, timeout=10.0)
@@ -4042,15 +4413,25 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_context(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        query = str(body.get("query") or "").strip()
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        query, err = json_str(body, "query")
+        if err:
+            return err
+        query = query.strip()
         if not query:
             return web.json_response({"ok": False, "error": "Query is required"}, status=400)
-        max_tokens = max(500, min(int(body.get("max_tokens") or 3000), 12000))
-        agent_id = str(body.get("agent_id") or "mission-control")
+        max_tokens, err = json_int(body, "max_tokens", 3000)
+        if err:
+            return err
+        max_tokens = max(500, min(max_tokens, 12000))
+        agent_id, err = json_str(body, "agent_id", "mission-control")
+        if err:
+            return err
         try:
             res = await s.persyst.call_tool(
                 "get_optimized_context",
@@ -4062,9 +4443,11 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_file_history(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
+        if not s:
+            return session_not_found()
         rel = req.query.get("path", "").strip()
-        if not s or not rel:
+        if not rel:
             return web.json_response({"ok": False, "memories": []})
         try:
             res = await s.persyst.call_tool("get_file_history", {"file_path": rel}, timeout=12.0)
@@ -4078,9 +4461,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e), "result": {}}, status=400)
 
     async def api_persyst_reconnect(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
         try:
             st = await s.persyst.reconnect()
             s.log_event("persyst", f"Reconnected project memory ({st.get('workspace_id', '')})")
@@ -4089,11 +4472,16 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_ingest(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        count = max(1, min(int(body.get("count") or 20), 100))
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        count, err = json_int(body, "count", 20)
+        if err:
+            return err
+        count = max(1, min(count, 100))
         try:
             res = await s.persyst.call_tool("ingest_git_commits", {"repo_path": s.path, "count": count}, timeout=25.0)
             s.log_event("persyst", f"Ingested up to {count} git commits into memory")
@@ -4104,9 +4492,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_watch(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
         try:
             res = await s.persyst.call_tool("watch_git_repo", {"repo_path": s.path}, timeout=12.0)
             s.log_event("persyst", f"Persyst watching git repo {s.name}")
@@ -4115,9 +4503,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_consolidate(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
         try:
             res = await s.persyst.call_tool("consolidate_memories", {}, timeout=20.0)
             s.log_event("persyst", "Ran Persyst memory consolidation review")
@@ -4126,8 +4514,10 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_roi(req):
-        s = mc.get_session(req.query.get("session"))
-        if not s or not s.persyst.installed:
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        if not s.persyst.installed:
             return web.json_response({"ok": False, "roi": None})
         try:
             res = await s.persyst.call_tool("get_token_savings", {}, timeout=12.0)
@@ -4138,13 +4528,14 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e), "roi": None}, status=400)
 
     async def api_persyst_optimize(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
         try:
             res = await s.persyst.call_tool("optimize_token_budget", {}, timeout=25.0)
             trimmed = int((res or {}).get("rules_tokens_saved_per_turn") or 0) if isinstance(res, dict) else 0
             s.log_event("persyst", f"Optimized Persyst token budget (-{trimmed} tok/turn in rules)")
+            _schedule_persyst_rules_sync(s)
             mc.broadcast("persyst_update", {"session_id": s.id})
             return web.json_response({"ok": True, "result": res})
         except Exception as e:
@@ -4160,26 +4551,30 @@ def create_app(mc: MissionControlServer) -> web.Application:
         return mc.mcp.add_server(proj, "scopekeep", target, "stdio", cmd, args, "", env_map)
 
     async def api_persyst_wire_mcp(req):
-        s = mc.get_session(req.query.get("session"))
-        proj = s.path if s else ""
-        body = await req.json()
-        target = str(body.get("target") or "both")
+        s = request_session(req)
+        if not s:
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        target, err = json_str(body, "target", "both")
+        if err:
+            return err
         spec = find_persyst_command()
         if not spec:
             return web.json_response({"ok": False, "error": "Persyst installation not found"}, status=400)
         cmd, args, _ = spec
         try:
-            written = await asyncio.to_thread(_wire_persyst_targets, proj, target, cmd, args)
-            if s:
-                s.log_event("persyst", f"Wired Persyst MCP → {', '.join(written)}")
+            written = await asyncio.to_thread(_wire_persyst_targets, s.path, target, cmd, args)
+            s.log_event("persyst", f"Wired Persyst MCP → {', '.join(written)}")
             return web.json_response({"ok": True, "written": written})
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_persyst_init_workspace(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"ok": False, "error": "no session"}, status=404)
+            return session_not_found()
         spec = find_persyst_command()
         if not spec:
             return web.json_response({"ok": False, "error": "Persyst installation not found"}, status=400)
@@ -4191,6 +4586,7 @@ def create_app(mc: MissionControlServer) -> web.Application:
                 written = await asyncio.to_thread(_wire_persyst_targets, s.path, "both", cmd, args)
             rules_res = await asyncio.to_thread(_ensure_persyst_rules_file, s.path)
             opt_res = await s.persyst.call_tool("optimize_token_budget", {}, timeout=25.0)
+            _schedule_persyst_rules_sync(s)
             s.log_event("persyst", f"Initialized native Persyst rules ({rules_res.get('file', '.agents/AGENTS.md')})")
             mc.broadcast("persyst_update", {"session_id": s.id})
             return web.json_response({
@@ -4203,14 +4599,25 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_harness_loop_start(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
-        body = await req.json()
-        agent = str(body.get("agent") or "agy")
-        command = str(body.get("command") or "").strip()
-        max_retries = int(body.get("max_retries") or 3)
-        token_budget = int(body.get("token_budget") or 0)
+            return session_not_found()
+        body, err = await read_json_object(req)
+        if err:
+            return err
+        agent, err = json_str(body, "agent", "agy")
+        if err:
+            return err
+        command, err = json_str(body, "command")
+        if err:
+            return err
+        command = command.strip()
+        max_retries, err = json_int(body, "max_retries", 3)
+        if err:
+            return err
+        token_budget, err = json_int(body, "token_budget", 0)
+        if err:
+            return err
         try:
             loop = asyncio.get_running_loop()
             s.harness_loop.start(loop, agent, command, max_retries=max_retries, token_budget=token_budget)
@@ -4219,9 +4626,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
 
     async def api_harness_loop_stop(req):
-        s = mc.get_session(req.query.get("session"))
+        s = request_session(req)
         if not s:
-            return web.json_response({"error": "no session"}, status=404)
+            return session_not_found()
         s.harness_loop.stop()
         return web.json_response({"ok": True, "loop": s.harness_loop.to_dict()})
 
@@ -4229,7 +4636,9 @@ def create_app(mc: MissionControlServer) -> web.Application:
         sid = req.match_info["sid"]
         agent = req.match_info["agent"]
         s = mc.get_session(sid)
-        if not s or agent not in s.ptys:
+        if not s:
+            return web.Response(status=404, text="session not found")
+        if agent not in s.ptys:
             return web.Response(status=404)
 
         ws = web.WebSocketResponse(heartbeat=25.0)
@@ -4432,7 +4841,8 @@ def _run_web_cli():
 
     target = os.path.abspath(os.path.expanduser(args.directory))
     if not os.path.isdir(target):
-        target = os.path.expanduser("~")
+        print(f"Not a directory: {args.directory}", file=sys.stderr)
+        sys.exit(1)
 
     async def run():
         mc, runner, port = await start_server(target, port=args.port)

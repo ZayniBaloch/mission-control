@@ -44,7 +44,7 @@ mc doctor
 **What `./install.sh` sets up automatically:**
 - Symlinks `~/.local/bin/mc` directly to this repo (so `git pull` updates take effect immediately).
 - Installs the desktop entry & Wayland dock icon (`dev.zayn.MissionControl`).
-- Bootstraps **Persyst / ScopeKeep** project memory into `~/.local/share/scopekeep` (unless already present at `~/persyst`) and auto-wires MCP for Antigravity (`full` lazy mode), OpenCode (`compact` mode), and Codex CLI (`compact` mode) without hardcoding a workspace root so every project stays isolated automatically. Pass `--skip-persyst` to opt out.
+- Bootstraps **Persyst / ScopeKeep** project memory into `~/.local/share/scopekeep` (unless already present at `~/persyst`) and auto-wires MCP for Antigravity (`full` lazy mode) and OpenCode (`compact` mode) without hardcoding a workspace root so every project stays isolated automatically. Codex CLI (`compact` mode) is wired only when `codex` is installed or `~/.codex` already exists. Pass `--skip-persyst` to opt out.
 
 ## Optional CLI Agents
 
@@ -71,9 +71,18 @@ mc --foreground ~/Projects/my-app
 # Run in headless browser mode (works even without GTK4/WebKitGTK)
 mc --web ~/Projects/my-app
 
+# Flags may appear in any order alongside the project directory
+mc --web --port 8791 --no-open ~/Projects/my-app
+
 # Check dependencies & Persyst wiring
 mc doctor
+
+# Print version or help
+mc --version
+mc --help
 ```
+
+`--port PORT` binds the headless web server to `PORT` on `127.0.0.1` (default: an ephemeral port). `--no-open` skips launching a browser. Both flags require `--web`.
 
 Launcher logs are written to `${XDG_CACHE_HOME:-~/.cache}/mission-control/mc.log`.
 

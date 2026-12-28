@@ -206,7 +206,7 @@ class McpHubTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
         backup = path.with_suffix(path.suffix + ".mc.bak")
         self.assertTrue(backup.is_file())
-        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o640)
 
     def test_invalid_config_is_not_overwritten(self):
         path = self._write_agy("{ this is not json")
