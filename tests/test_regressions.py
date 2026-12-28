@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import re
+import socket
 import stat
 import subprocess
 import sys
@@ -166,6 +168,21 @@ class ApiRegressionTests(unittest.IsolatedAsyncioTestCase):
         bad_session_path = await self._post("/api/sessions", {"path": 12})
         self.assertEqual(bad_session_path.status, 400)
 
+    def test_error_responses_are_checked_by_identity(self):
+        from aiohttp import web
+        from server import _json_error
+
+        resp = _json_error("invalid JSON body")
+        self.assertIsInstance(resp, web.Response)
+        self.assertEqual(resp.status, 400)
+        # aiohttp 3.11 makes StreamResponse falsy via __len__ == 0, so handlers
+        # must not use `if err:` on response objects.
+        self.assertIsNotNone(resp)
+        src = (REPO / "server.py").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s+if err:\s*$", src))
+        self.assertIn("if err is not None:", src)
+        self.assertIn('(err or out)', src)
+
     async def test_delete_unknown_session_returns_404(self):
         resp = await self.client.delete(
             "/api/sessions/does-not-exist",
@@ -287,10 +304,13 @@ class CliRegressionTests(unittest.TestCase):
 
     def test_web_flags_work_before_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
             env = os.environ.copy()
             env["PYTHONUNBUFFERED"] = "1"
             proc = subprocess.Popen(
-                [str(MC), "--web", "--port", "8791", "--no-open", tmp],
+                [str(MC), "--web", "--port", str(port), "--no-open", tmp],
                 cwd=str(REPO),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -300,6 +320,7 @@ class CliRegressionTests(unittest.TestCase):
             try:
                 deadline = time.time() + 8
                 output = ""
+                needle = f"127.0.0.1:{port}"
                 while time.time() < deadline:
                     if proc.poll() is not None:
                         rest_out = proc.stdout.read() if proc.stdout else ""
@@ -307,10 +328,10 @@ class CliRegressionTests(unittest.TestCase):
                         self.fail(f"mc --web exited early: {output}{rest_out}{rest_err}")
                     line = proc.stdout.readline() if proc.stdout else ""
                     output += line
-                    if "127.0.0.1:8791" in output:
+                    if needle in output:
                         break
                     time.sleep(0.05)
-                self.assertIn("127.0.0.1:8791", output)
+                self.assertIn(needle, output)
                 self.assertNotIn("Not a directory: --port", output)
                 token = ""
                 for part in output.split():
@@ -319,8 +340,8 @@ class CliRegressionTests(unittest.TestCase):
                 self.assertTrue(token)
                 import urllib.request
                 req = urllib.request.Request(
-                    "http://127.0.0.1:8791/api/sessions",
-                    headers={"X-MC-Token": token, "Host": "127.0.0.1:8791"},
+                    f"http://127.0.0.1:{port}/api/sessions",
+                    headers={"X-MC-Token": token, "Host": f"127.0.0.1:{port}"},
                 )
                 with urllib.request.urlopen(req, timeout=3) as resp:
                     self.assertEqual(resp.status, 200)
